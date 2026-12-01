@@ -297,11 +297,15 @@ class ArchiveClipWorker(QThread):
 
     def __init__(self, input_path, settings, clips, result_callback=None,
                  curve=None, parent=None, points=None,
-                 watermark_confirm_callback=None, vod_source=None, vod_scan=None):
+                 watermark_confirm_callback=None, vod_source=None, vod_scan=None,
+                 comments=None):
         super().__init__(parent)
         self._input_path = input_path
         self._settings = settings
         self._clips = clips
+        # 採点で読み込んだチャット (R4 / ver14 resolve1 §4.4)。渡すと配信者が
+        # 読み上げた所を探し、テロップへコメント枠の候補を印として付ける。
+        self._comments = comments
         # 採点で測った全長 1 パス解析 (resolve3 R5)。渡すと書き出しで測り直さない。
         self._vod_scan = vod_scan
         # 中止の要求 (resolve3 R9-5)。フラグを立てるだけで、
@@ -325,7 +329,7 @@ class ArchiveClipWorker(QThread):
                 curve=self._curve, points=self._points,
                 watermark_confirm_callback=self._watermark_confirm_callback,
                 vod_source=self._vod_source, vod_scan=self._vod_scan,
-                cancel_cb=self._is_cancelled)
+                cancel_cb=self._is_cancelled, comments=self._comments)
             self.finished_ok.emit(outputs)
         except Exception as e:  # noqa: BLE001 (GUI へ集約通知)
             _logger.exception("切り抜き+焼き込みに失敗")
@@ -1106,7 +1110,10 @@ class ArchiveTabWidget(QWidget):
             vod_source=(payload.get("vod_source")
                         if isinstance(payload, dict) else None),
             # 採点で測った全長 1 パス解析を書き出しへ引き継ぐ (resolve3 R5)
-            vod_scan=result.get("audio_scan") if isinstance(result, dict) else None)
+            vod_scan=result.get("audio_scan") if isinstance(result, dict) else None,
+            # 読み上げコメントの判定にチャットを引き継ぐ (R4 / ver14 resolve1 §4.4)
+            comments=(payload.get("comments")
+                      if isinstance(payload, dict) else None))
         self._clip_worker.progress.connect(self._on_progress)
         self._clip_worker.finished_ok.connect(self._on_clip_done)
         self._clip_worker.failed.connect(self._on_failed)

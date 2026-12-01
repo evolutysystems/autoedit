@@ -9,6 +9,8 @@
 #   ・検証で落とした区間を人間が入れ直した分は取り込まない (§14.4)
 #   ・`context` を必ず付ける (§14.3)
 #   ・学習が無効・対象外のプロジェクトでは何もしない
+#   ・テロップの追加・削除・役割変更が残る (R6 / ver14 resolve1 §6.2)
+#   ・同内容の再保存で差分ファイルを増やさない (R6 / §6.1)
 import os
 import tempfile
 import unittest
@@ -20,7 +22,10 @@ _SETTINGS = {"ai": {"learning": {"enabled": True, "match_tolerance_sec": 0.3,
 
 
 # 素材 m1 は VOD 100 秒から始まる。素材内の秒 + 100 = VOD の秒。
-def _project(clips=None, subtitles=None, sounds=None, audio=None, vod_start=100.0):
+# comment_subtitles を渡すとコメント枠 (S2) のトラックへ載る。
+# テロップの役割変更 (S1 から S2 へ移す / R6 §6.2) を見るのに要る。
+def _project(clips=None, subtitles=None, sounds=None, audio=None, vod_start=100.0,
+             comment_subtitles=None):
     return {
         "schema_version": 1,
         "updated_at": "2026-11-20T10:00:00",
@@ -41,6 +46,7 @@ def _project(clips=None, subtitles=None, sounds=None, audio=None, vod_start=100.
                 {"id": "a1", "link_clip": "c1", "gain_db": 0.0, "muted": False}]},
             {"id": "S1", "kind": "subtitle",
              "clips": subtitles if subtitles is not None else []},
+            {"id": "S2", "kind": "subtitle", "clips": comment_subtitles or []},
             {"id": "SE1", "kind": "sound", "clips": sounds or []},
         ],
     }
@@ -54,9 +60,9 @@ def _clip(clip_id="c1", start=0.0, duration=10.0, source_in=0.0, scale=1.0):
 
 
 def _subtitle(clip_id="s1", start=1.0, duration=2.0, text="やばい", animation="",
-              color="", font_size=None, align="", x=None):
+              color="", font_size=None, align="", x=None, role="streamer"):
     return {"id": clip_id, "timeline_start": start, "duration": duration,
-            "text": text, "role": "streamer", "animation": animation,
+            "text": text, "role": role, "animation": animation,
             "color": color, "outline_color": "", "align": align,
             "font_size": font_size, "transform": {"x": x, "y": None}}
 
@@ -195,11 +201,52 @@ class SubtitleDiffTest(unittest.TestCase):
 
         self.assertEqual([plan_diff.KIND_EMPHASIS_ADD], _kinds(_diff(before, after)))
 
-    def test_plain_added_subtitle_is_not_emphasis(self):
+    # 強調の無い追加は emphasis_add ではなく subtitle_add になる
+    # (R6 / ver14 resolve1 §6.2)。
+    # 直す前はここが差分ゼロで、実測の手打ち 55 本が 1 行も残らなかった。
+    def test_plain_added_subtitle_is_recorded_as_add(self):
         before = _project(subtitles=[])
-        after = _project(subtitles=[_subtitle(start=5.0)])
+        after = _project(subtitles=[_subtitle(start=5.0, text="まさか")])
 
-        self.assertEqual([], _diff(before, after))
+        rows = _diff(before, after)
+
+        self.assertEqual([plan_diff.KIND_SUBTITLE_ADD], _kinds(rows))
+        self.assertEqual("まさか", rows[0]["human"]["text"])
+        self.assertEqual("S1", rows[0]["human"]["track_id"])
+        self.assertEqual(3, rows[0]["delta"]["chars"])
+
+    # AI 版にしか無いテロップは subtitle_remove (§6.2)
+    def test_removed_subtitle_is_recorded(self):
+        before = _project(subtitles=[_subtitle(start=5.0, text="まさか")])
+        after = _project(subtitles=[])
+
+        rows = _diff(before, after)
+
+        self.assertEqual([plan_diff.KIND_SUBTITLE_REMOVE], _kinds(rows))
+        self.assertEqual("まさか", rows[0]["ai"]["text"])
+
+    # 文字起こしをコメント枠 (S2) へ移した = subtitle_role (§6.2)。
+    # 実測では 13 件あり、1 件も記録されていなかった。
+    def test_role_change_is_recorded(self):
+        before = _project(subtitles=[_subtitle(text="そんなF2ドライバーおらん")])
+        after = _project(
+            subtitles=[],
+            comment_subtitles=[_subtitle(text="そんなF2ドライバーおらん",
+                                         role="comment")])
+
+        rows = _diff(before, after)
+
+        self.assertEqual([plan_diff.KIND_SUBTITLE_ROLE], _kinds(rows))
+        self.assertEqual("streamer", rows[0]["ai"]["role"])
+        self.assertEqual("comment", rows[0]["human"]["role"])
+        self.assertEqual("S1", rows[0]["ai"]["track_id"])
+        self.assertEqual("S2", rows[0]["human"]["track_id"])
+
+    # 本文も役割も同じなら差分にしない (回帰)
+    def test_an_untouched_subtitle_is_no_diff(self):
+        before = _project(subtitles=[_subtitle()])
+
+        self.assertEqual([], _diff(before, _project(subtitles=[_subtitle()])))
 
 
 class SoundDiffTest(unittest.TestCase):
@@ -331,6 +378,24 @@ class RecordTest(unittest.TestCase):
         self.assertEqual(2, len(rows))
         self.assertTrue(path.endswith(".json"))
         self.assertTrue(os.path.exists(path))
+
+    # 同じ内容で 2 回保存してもファイルは増えない (R6 / §6.1)。
+    # 書き出しの確定保存からも記録するため、1 回の編集で保存が 2 回走る。
+    def test_the_same_diff_is_not_written_twice(self):
+        project = self._write("v.timeline.json", _project(
+            clips=[_clip("c1", duration=7.0, source_in=3.0),
+                   _clip("c2", start=7.0, source_in=18.0, duration=7.0)]))
+        self._write("v.timeline.ai-base.json", _project(
+            clips=[_clip("c1"), _clip("c2", start=10.0, source_in=15.0)]))
+
+        _rows, first = plan_diff.record_for_project(project, _SETTINGS,
+                                                   root=self.root)
+        _rows, second = plan_diff.record_for_project(project, _SETTINGS,
+                                                    root=self.root)
+
+        self.assertEqual(first, second, "同内容なら前の記録を返す")
+        folder = os.path.join(self.root, "diffs")
+        self.assertEqual(1, len(os.listdir(folder)), "ファイルは 1 つのまま")
 
     def test_without_a_snapshot_nothing_happens(self):
         project = self._write("v.timeline.json", _project())

@@ -394,6 +394,13 @@ def append_subtitles(timeline, subtitle_track, items, offset, clip_duration,
             origin["speaker_score"] = round(float(item["speaker_score"]), 4)
         if item.get("speaker_other"):
             origin["speaker_other"] = True
+        # 読み上げコメントの候補 (R4 / docs/request/ver14/resolve1.md §4.3)。
+        # 配信者がチャットを読み上げたとみた箇所に comment_match が付ける印で、
+        # 本文も役割も変えない。origin へ入れると保存プロジェクトに残り、
+        # 開き直しても消えない (word_confidence と同じ扱い)。
+        candidate = item.get("comment_candidate")
+        if isinstance(candidate, dict) and candidate.get("text"):
+            origin["comment_candidate"] = dict(candidate)
         words = item.get("words")
         if words:
             origin["words"] = [

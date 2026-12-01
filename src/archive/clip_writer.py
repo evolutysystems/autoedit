@@ -37,8 +37,10 @@ from ..services import points as points_service
 from ..services import telemetry
 from ..settings.settings_window import resolve_fonts_dir
 from ..timeline import renderer
+from ..timeline.timemap import TimeMap
 from ..utils import stage_timer
 from ..utils.logger import get_logger
+from . import comment_match
 from . import config
 from . import cut_origin
 from . import features
@@ -671,9 +673,13 @@ def _transcribe(prepared_path, settings, eff_cfg):
 # saved_db     : 元設定の保存済みカット閾値 (None なら settings から引く)
 # 戻り値: prepared 1 件ぶんの辞書 (_prepare_clips の要素と同一構成)
 # asr_progress_cb: 文字起こしの実比率 (0..1) を受け取るコールバック (resolve3 R9-4)
+# comments     : comment_source.normalize_comments 済みのチャット
+#                (R4 / ver14 resolve1 §4.4)。渡すと配信者が読み上げた所を探し、
+#                テロップへコメント枠の候補を印として付ける。None なら従来と同一。
 def prepare_one_clip(input_path, settings, clip_settings, clip, ffmpeg_cfg, workdir,
                      use_timeline=False, progress_cb=None, saved_db=None,
-                     vod_analysis=None, source_origin_sec=0.0, asr_progress_cb=None):
+                     vod_analysis=None, source_origin_sec=0.0, asr_progress_cb=None,
+                     comments=None):
     subtitle_cfg = clip_settings.get("subtitle", {})
     vertical_cfg = settings.get("vertical", {})
     if saved_db is None:
@@ -746,6 +752,10 @@ def prepare_one_clip(input_path, settings, clip_settings, clip, ffmpeg_cfg, work
         items = _transcribe(prepared_path, settings, eff_cfg)
         normalized_duration = ffmpeg_runner.probe_duration(normalized, ffmpeg_cfg)
 
+    # 配信者が読み上げたチャットをコメント枠の候補にする (R4 / ver14 resolve1 §4)
+    _mark_read_aloud(items, comments, settings, keep_segments, media_vod_start,
+                     clip["index"])
+
     entry = {
         "index": clip["index"], "start": clip["start"], "end": clip["end"],
         "score": clip.get("score", 0.0),
@@ -781,6 +791,44 @@ def prepare_one_clip(input_path, settings, clip_settings, clip, ffmpeg_cfg, work
     return entry
 
 
+# 配信者が読み上げたチャットを探し、テロップへ候補の印を付ける (R4 / §4.4)
+#
+# items の時刻は**無音カット後の軸** (Timeline 経路でも従来画面経路でも同じ) で、
+# チャットの offset_sec は **VOD の秒**である。突き合わせるには
+#   カット後の秒 → 素材内の秒 (keep_segments) → VOD の秒 (media_vod_start)
+# の 2 段で戻す。media_vod_start は cut_origin.measure の実測値であり、
+# clip["start"] をそのまま使うと最大 1 GOP ずれる (ver13 resolve2 §3)。
+#
+# 判定に失敗しても準備は続ける (チャットは補助であり、無くても編集はできる)。
+def _mark_read_aloud(items, comments, settings, keep_segments, media_vod_start,
+                     index=0):
+    if not items or not comments:
+        return
+    cfg = comment_match.config(settings)
+    if cfg["mode"] == comment_match.MODE_OFF:
+        return
+    origin = float(media_vod_start or 0.0)
+    time_map = TimeMap.from_segments(keep_segments) if keep_segments else None
+
+    def to_vod(sec):
+        value = float(sec)
+        if time_map is not None:
+            value = float(time_map.to_source(value))
+
+        return origin + value
+
+    try:
+        found = comment_match.find_read_aloud(items, comments, origin, cfg,
+                                              to_vod=to_vod)
+        marked, applied = comment_match.attach(items, found, cfg)
+    except Exception:  # noqa: BLE001 (候補が出なくても準備は続ける)
+        _logger.exception("読み上げコメントの判定に失敗しました (候補なしで続けます)")
+        return
+    if marked:
+        _logger.info("clip%s 読み上げコメントの候補 %d 件 (本文を当てた %d 件 / %s)",
+                     index, marked, applied, cfg["mode"])
+
+
 # 全クリップを prepare する (切り出し→編集点検出/無音カット→文字起こし)。ダイアログは出さない。
 # use_timeline : True  = Timeline 経路。実カットせず編集点だけを求め、区間音声のみで認識する
 #                        (docs/error/20260811/resolve.md §4-2)。字幕の時間軸が Timeline と一致する。
@@ -793,7 +841,8 @@ def prepare_one_clip(input_path, settings, clip_settings, clip, ffmpeg_cfg, work
 #                  (ver9 resolve5 §4.4)。元 VOD を手放すと測り直せないため、
 #                  追加セクションだけ音量が違う状態を避けるのに要る。
 def _prepare_clips(input_path, settings, clip_settings, used, ffmpeg_cfg, workdir,
-                   progress_cb, use_timeline=False, vod_scan=None, cancel_cb=None):
+                   progress_cb, use_timeline=False, vod_scan=None, cancel_cb=None,
+                   comments=None):
     prepared = []
     total = len(used)
     # 元設定の保存済みカット閾値 (クリップごとの音量解析が失敗した場合の戻し先)
@@ -843,7 +892,8 @@ def _prepare_clips(input_path, settings, clip_settings, used, ffmpeg_cfg, workdi
             prepared.append(prepare_one_clip(
                 input_path, settings, clip_settings, clip, ffmpeg_cfg, workdir,
                 use_timeline=use_timeline, progress_cb=phase, saved_db=saved_db,
-                vod_analysis=vod_analysis, asr_progress_cb=phase_ratio))
+                vod_analysis=vod_analysis, asr_progress_cb=phase_ratio,
+                comments=comments))
     return prepared, vod_analysis
 
 
@@ -873,15 +923,23 @@ def _finalize_timeline(items, eff_cfg, canvas_width=0):
     engine = str(eff_cfg.get("wrap_engine", "budoux")).strip().lower()
     # 認識時と同じ物差しで折る (G5 / docs/quality/resolve1.md §3.4 G5)
     measure = subtitle_generator.build_text_measure(eff_cfg, canvas_width)
+    # コメント役割は実効幅が狭い (アイコンの左余白・背景の内側余白・縁取り) ため
+    # 専用の物差しで折る (R5 / ver14 resolve1 §5)。配信者と同じ幅で折ると
+    # 背景の箱から文字がはみ出す。
+    comment_measure = subtitle_generator.build_text_measure(
+        eff_cfg, canvas_width, role=comment_decor.ROLE_COMMENT)
     used = []
     for e in items:
         if not e.get("use", True):
             continue
+        role = e.get("role", "streamer")
         used.append({
             "start": e["start"], "end": e["end"],
             "text": subtitle_generator.wrap_lines(
-                e.get("text", ""), min_len, max_len, engine, measure=measure),
-            "role": e.get("role", "streamer"),
+                e.get("text", ""), min_len, max_len, engine,
+                measure=(comment_measure
+                         if role == comment_decor.ROLE_COMMENT else measure)),
+            "role": role,
             "font": e.get("font", ""),
             "font_size": e.get("font_size"),
         })
@@ -1091,9 +1149,11 @@ def _write_individual(entry, out_dir, prefix, stem, ffmpeg_cfg, settings=None):
 # 戻り値: 出力ファイルパスの一覧 (結合時は [..., 結合1本]、非結合時は個別クリップ群)。
 # vod_scan  : 採点で測った全長 1 パス解析の結果 (resolve3 R5)。渡すと測り直さない。
 # cancel_cb : 中止の問い合わせ (resolve3 R9-5)。True を返すと PipelineCancelled で抜ける。
+# comments: comment_source.normalize_comments 済みのチャット (R4 / ver14 resolve1 §4.4)。
+#           採点で読み込んだ配列をそのまま渡す。None なら読み上げの判定を行わない。
 def write_clips(input_path, settings, clips, progress_cb=None, result_callback=None,
                 curve=None, points=None, watermark_confirm_callback=None,
-                vod_source=None, vod_scan=None, cancel_cb=None):
+                vod_source=None, vod_scan=None, cancel_cb=None, comments=None):
     # ログ送信 (request1 / resolve1 §7.2 / §7.3)
     project_id = telemetry.register_project(input_path, settings)
     started_at = telemetry.export_started(project_id)
@@ -1110,7 +1170,7 @@ def write_clips(input_path, settings, clips, progress_cb=None, result_callback=N
         outputs = _write_clips(input_path, settings, clips, progress_cb, result_callback,
                                curve, points_service.watermark_required(reservation),
                                vod_source=vod_source, vod_scan=vod_scan,
-                               cancel_cb=cancel_cb)
+                               cancel_cb=cancel_cb, comments=comments)
     except PipelineCancelled as e:
         # 中止は異常終了ではない (resolve3 R9-5)。ポイントを戻し、キャンセルとして記録する。
         points_service.cancel(points, reservation)
@@ -1146,7 +1206,7 @@ def _log_export(project_id, settings, started_at, success, cancelled=False, erro
 
 def _write_clips(input_path, settings, clips, progress_cb=None, result_callback=None,
                  curve=None, watermark_required=False, vod_source=None,
-                 vod_scan=None, cancel_cb=None):
+                 vod_scan=None, cancel_cb=None, comments=None):
     # 工程ごとの所要の計測を初期化する (§7.1)。計装なしで次回と比べられるようにする。
     stage_timer.reset()
     started_at = time.monotonic()
@@ -1176,7 +1236,8 @@ def _write_clips(input_path, settings, clips, progress_cb=None, result_callback=
         # ① prepare: 全クリップを 切り出し→編集点検出(または無音カット)→文字起こし (ダイアログ無し)
         prepared, vod_analysis = _prepare_clips(
             input_path, settings, clip_settings, used, ffmpeg_cfg, workdir, progress_cb,
-            use_timeline=use_timeline, vod_scan=vod_scan, cancel_cb=cancel_cb)
+            use_timeline=use_timeline, vod_scan=vod_scan, cancel_cb=cancel_cb,
+            comments=comments)
         if not prepared:
             _logger.info("準備できたクリップが0件")
             return []

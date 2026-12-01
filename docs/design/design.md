@@ -1,6 +1,6 @@
 # Stretheus (autoedit) 設計書
 
-最終更新日: 2026-11-20
+最終更新日: 2026-11-30
 対象バージョン: **v1.8.6** (`src/version.py` / `installer/AutoEdit.iss` と一致)
 対象: autoedit リポジトリ (配布名 **Stretheus**)
 
@@ -19,6 +19,11 @@
   4. `docs/request/` 等の履歴文書 — **過去の意思決定の記録**。現行仕様の根拠として
      単独で引用してはならない
 
+* **AI 処理 (経路 D / `src/ai/` / `ai` セクション) は本文に含めない。**
+  既定オフ (`ai.enabled = false`) であり、将来使うかどうかが決まっていないためである。
+  現状の実装は **付録 B** にまとめた。使うと決まった時点で本文へ移す。
+  したがって本文の経路一覧 (§1.2)・パッケージ構成 (§2.1)・モジュール責務 (§4)・
+  設定セクション一覧 (§6.2) はいずれも **AI 処理を含まない数え方**である。
 * 文書全体の索引と履歴文書の読み方は `docs/README.md` を参照。
 * 開発の決まり (日本語コメント / ハードコード禁止 / 実装前に設計 など) は `docs/CLAUDE.md`。
 * 本書は 2026-05-31 の初版 (無音カット + テロップ + OP/ED 結合の 4 工程だけを扱う設計) を
@@ -46,6 +51,10 @@ Windows デスクトップアプリ。利用者の操作は「素材を選ぶ �
 
 付随機能として **縦動画プロジェクトの作成** (経路 A/B の Timeline から派生) と
 **DaVinci Resolve 出力** (`.fcpxml` + SRT サイドカー) がある。
+
+このほかに **経路 D (AI 編集)** の実装があるが、既定オフで採否が未定のため
+本文では扱わない (**付録 B**)。経路 D は経路 B の入口から分岐し、
+素材の下ごしらえ以降は経路 B / C と同じ道を通る。
 
 ### 1.3 想定実行環境
 
@@ -549,6 +558,9 @@ Timeline
 | `blur` | 機能の有効/無効、UI 表示、検出モデル、追従、描画、編集画面 | ぼかし |
 | `ui` | 言語・テーマ・アクセント・ガラスの不透明度・背景・メイン画面の寸法 | 画面全体 |
 
+`setting.json` には上記のほかに **AI 処理のセクション** (`ai` / `comment_match`) が
+あるが、採否が未定のため上の 19 には数えない (**付録 B.4**)。
+
 ### 6.3 経路の分岐に効く代表キー
 
 | キー | 既定 | 効果 |
@@ -732,3 +744,165 @@ AutoEditError
 | 不明点: `run_ffmpeg_progress` の実体が不明 | `utils/progress.py` で実装済み。全 FFmpeg 実行が経由する |
 | 不明点: 出力ファイル命名 / 一時ファイル配置 | `<元名>_edited.mp4` (衝突時連番) / `general.work_directory` (空なら %TEMP%) で確定 |
 | サーバー連携なし | ログイン・ポイント・サブスク・ログ送信・自動更新を追加 |
+
+---
+
+## 付録 B. AI 処理 (経路 D / **採否未定**)
+
+### B.1 この付録の位置づけ
+
+**ここに書いたものは本文 (§1〜§13) の現行仕様に含めない。**
+将来使うかどうかが決まっていないため、本文と混ぜずに分けてある (§0)。
+使うと決まった時点で本文へ移し、やめると決まったら**この付録ごと落とせる**ようにしている。
+
+| 事項 | 現状 |
+|---|---|
+| 入口 | 経路 B (アーカイブ切り抜き) の採点後に分岐する |
+| 既定 | **オフ** (`ai.enabled = false`)。オフのとき `src/ai/` は import されない |
+| 同意 | 初回に利用者の同意が必要 (`ai.consent` / `src/ai/consent.py`) |
+| 通信 | Stretheus API 経由 (`ai.direct_mode = true` は開発用の直接呼び出し) |
+| 本文への影響 | B.6 の 3 点だけは **AI を使わなくても常時効く** |
+
+> **注意 (2026-11-30 時点の食い違い)**: `settings_window.DEFAULT_SETTINGS["ai"]["enabled"]`
+> は `False` だが、リポジトリの `src/settings/setting.json` は `true` になっている。
+> 既定値の唯一の出どころは `DEFAULT_SETTINGS` (§6.1) なので、
+> 配布の既定はオフである。`tests/test_ai_config.py` の
+> `test_setting_json_matches_default_settings` がこの食い違いで失敗している。
+
+### B.2 経路 D の流れ
+
+```
+経路 B の採点 (全長スキャン → 窓積分 → 候補区間)
+  ↓ ai.scan で AI のシーンスイープを採点へ混ぜる (ai.scan.ai_weight = 0 なら従来と同一)
+① 候補だけ文字起こし        context_builder.transcribe_candidates
+② シーン評価               scene_finder.evaluate   (失敗したバッチは機械採点へ落ちる)
+③ 構成                     planner                 (ターゲットごとに EditPlan を組む)
+④ 検証                     plan_validator          (使えない指示は素材を作る前に落とす)
+⑤ 素材の下ごしらえ          clip_writer.prepare_one_clip   ← 経路 B と同じ関数
+⑥ Timeline 構築            archive/timeline_builder       ← 経路 B と同じ
+⑦ 適用                     plan_applier            (CommandStack 経由 = AI の 1 手も Undo できる)
+⑧ 保存                     project_io.save + <project>.ai-base.json (AI 版のスナップショット)
+  ↓
+既存の Timeline 編集画面 (経路 B / C と同じ) → 書き出し
+```
+
+要点は 2 つ。
+
+* **テロップの本文と時刻は AI に触らせない**のが既定である
+  (`ai.plan.subtitle_mode = "key"` = 見た目だけ付ける)。文字起こしは既存の処理で安定しており、
+  AI に書き直させると音とズレるため (`docs/error/20261125c/resolve.md §2.5`)。
+* 適用後に `<project>.ai-base.json` を**1 回だけ**残す。
+  これが無いと「人間が直したのか AI がそう作ったのか」が後から分からない。
+
+### B.3 パッケージ
+
+```
+src/ai/                     AI 編集 (経路 D)。ai.enabled = false のとき import されない
+├── config.py                 ai セクションの読み出し・既定への落とし込み
+├── consent.py                利用者の同意の記録
+├── provider.py / remote.py   モデル呼び出し (API 経由 / 直接)
+├── key_store.py              開発用の鍵の保管
+├── prompts.py                前置きと指示文 (キャッシュの前方一致を意識した組み立て)
+├── context_builder.py        採点結果 → AI へ渡す材料 (候補・文字起こし・コメント・音量)
+├── scene_scanner.py / vision.py  フレームのスイープと画像理解
+├── scene_finder.py           シーン評価 (バッチ失敗時は機械採点へ縮退)
+├── planner.py                EditPlan の組み立て (ターゲットごと)
+├── plan_schema.py            EditPlan の形・保存場所 (<project>.plan.json / .ai-base.json)
+├── plan_validator.py         使えない指示を素材生成前に落とす
+├── plan_applier.py           EditPlan → Timeline (CommandStack 経由)
+├── reviewer.py / review_report.py  レビューと読み物 (HTML)
+├── plan_diff.py              AI 版と人手版の差分 (B.5 R6)
+├── edit_log.py / edit_analyzer.py  操作ログとその解析
+├── profile.py                編集プロファイル (差分から育てる)
+├── store.py                  学習データの置き場 (%LOCALAPPDATA%\Stretheus\ai\)
+└── usage_log.py              利用量の記録
+
+src/archive/comment_match.py  配信者が読み上げたチャットの判定 (B.5 R4)
+src/pipeline/ai_runner.py     経路 D のオーケストレーション (run_ai / run_plan)
+```
+
+`src/ai/` から外へは出ない (依存の向きは §2.2 と同じで、`ai` は `timeline` /
+`archive` / `modules` を使う側である)。学習データは**プロジェクトの隣に置かず**
+利用者単位の置き場へ入れ、**サーバーへ送らない** (`ai.learning.upload = false` 固定)。
+
+### B.4 setting.json のセクション (§6.2 の 19 に数えない)
+
+| セクション | 内容 |
+|---|---|
+| `ai` | 有効/無効・同意・接続先・モデル・費用と上限・候補の選び方・文字起こし・スイープ・シーン評価・構成 (`plan`)・SE・レビュー・画像理解・レポート・**学習 (`learning`)**・プロファイル・デバッグ (全 26 キー) |
+| `comment_match` | 配信者が読み上げたチャットをコメント枠の候補にする (B.5 R4)。全 6 キー |
+
+`comment_match` を `subtitle` の下に置かず独立させているのは、入力がチャット
+(アーカイブ固有) であり、`subtitle` は経路 A でも読まれるブロックだからである。
+
+分岐に効くキー:
+
+| キー | 既定 | 効果 |
+|---|---|---|
+| `ai.enabled` | `false` | false で経路 D へ分岐しない (`src/ai/` を import しない) |
+| `ai.plan.subtitle_mode` | `key` | `full` で本文も AI、`none` でテロップに触らない |
+| `ai.scan.ai_weight` | — | 0 なら採点は従来と完全に同一 |
+| `ai.learning.enabled` | — | false で差分を記録しない |
+| `comment_match.mode` | `mark` | `off` で読み上げ判定をしない / `apply` で本文を差し替える |
+
+### B.5 ver14 (2026-11-30) で足した AI 処理
+
+根拠は `docs/analyze/20261129_editor_fixes.md`、設計は `docs/request/ver14/resolve1.md`。
+AI 編集の後に編集者が手で直した 1 本を実測し、工数がテロップに集中していたことから入れた。
+
+#### R4 配信者が読み上げたチャットをコメント枠の候補にする
+
+| 事項 | 内容 |
+|---|---|
+| 置き場 | `src/archive/comment_match.py` (外部依存なし / 標準 `difflib` `unicodedata`) |
+| 呼び出し | `clip_writer.prepare_one_clip(..., comments=...)` → `_mark_read_aloud` |
+| コメントの入手 | 初回構築は採点で読んだ配列をそのまま渡す。編集画面からのセクション追加は `comment_source.load_for_vod()` で `chat_<id>.json` を読み直す |
+| 突き合わせ | 本文を NFKC + 小文字化し、空白・句読点・笑いの表記 (`w` / `笑`) を落としたキーで比較。コメント側はエモートの断片を除いた `text_plain` を使う |
+| 一致度 | **チャット本文のうち何割がテロップに現れたか** (`contained_ratio`)。`difflib.ratio()` は両方の長さで割るため、読み上げの後ろに地の発話が付くだけで落ちる |
+| 条件 | 一致度 `min_ratio` (既定 0.60) 以上 / 比較キーが `min_chars` (8) 文字以上 / チャット時刻が発話の 180 秒前〜20 秒後 / 類似度の高い順に 1:1 で確定 |
+| 既定の当て方 | **`mark` = 候補の印だけ**。`comment_candidate` を item へ付け、`timeline_builder` が `SubtitleClip.origin` へ残す (保存プロジェクトに残り、開き直しても消えない) |
+| `apply` | 本文をチャット原文へ差し替え役割をコメントにする。しきい値は別 (`apply_min_ratio` 0.85) |
+
+* **チャットを時刻どおりに並べる案は採らない。** 読み上げは最大数十秒遅れる
+  (実測: チャット 76s の文が VOD 110.5s のテロップとして置かれていた)。
+* **既知の制限**: アーカイブの Timeline は字幕トラックを 1 本 (S1) しか作らないため、
+  `apply` で役割をコメントにしてもクリップは S1 に載ったままになる
+  (見た目は役割で決まるので焼き込みは正しい)。`apply` を既定にするなら
+  コメント用トラックへの振り分けが先に要る。
+
+#### R6 手直しが AI 差分に残るようにする
+
+| 穴 | 直し |
+|---|---|
+| 書き出しの確定保存 (`pipeline_runner._review_timeline`) が差分を記録していなかった。実測では最後の 30 分の作業 (SE 10 本・テロップ) が 1 行も残っていない | 確定保存の直後に `plan_diff.record_for_project()` を呼ぶ。失敗しても書き出しは続ける |
+| kind に**テロップの追加・削除・役割変更が無かった**。手打ち 55 本と S1→S2 の 13 件が差分ゼロ | `subtitle_add` / `subtitle_remove` / `subtitle_role` を追加。テロップがどのトラックに載っていたか (`track_id`) も残す |
+| 保存が 2 回走ると同じ内容の差分ファイルが並ぶ | `store.latest_diff()` で直前の記録と比べ、**同内容なら書かない** (`user_note` / `hypothesis` は比較から除く) |
+
+### B.6 AI を使わなくても常時効く部分 (ver14 由来)
+
+**次の 3 点は AI 処理ではない。** ver14 の解析から入れたものだが、
+`ai.enabled = false` でも経路 A / B で常に効く。本文の仕様として扱うべきもので、
+ここには「ver14 でまとめて入れた」記録として一覧だけ置く。
+いずれも設定で従来挙動へ戻せる。
+
+| # | 内容 | 切り戻し |
+|---|---|---|
+| R1 | テロップ単位を決めるときの語間を、無音カットで取り除いた分を引いた**実効の間**で測る (`subtitle_generator._kept_between`)。素材時間のままだと、1 秒以上消したカット境界で `split_max_pause_sec` が必ず立ち、下限文字数を飛び越えて語の途中で切れる | `subtitle.pause_basis = "source"` |
+| R2 | 間が無いのに切る区切り (カット頭・認識セグメント境界) でも BudouX の文節境界まで戻して切る。実効の間がある区切り・文末・取り除いた無音が長い区切りでは戻さない | `subtitle.carry_on_boundary_break = false` |
+| R5 | コメント役割の折り返しを実効幅で行う (`キャンバス幅 − comment_margin_l − comment_margin_r − comment_bg_padding_px × 2 − 縁取り`)。配信者と同じ幅で折ると背景の箱から文字がはみ出す | `subtitle.wrap_mode = "length"` (従来の文字数折り返し) |
+
+`keep_segments` が連続している (無音を取り除いていない) 場合、R1 の実効の間は
+素材時間と同値になるため**従来と完全に同じ結果**になる。
+
+### B.7 採否を決めるための指標
+
+次に同じ作業を 1 本通したとき、R6 を入れたので差分から数えられる。
+
+| 指標 | 2026-11-29 の実測 (改善前) | 見るもの |
+|---|---|---|
+| 下限文字数未満のテロップの割合 | 62% (35/56) | R1 |
+| `subtitle_text` の件数 / AI 由来の残存テロップ数 | 71% (22/31) | R1 + R2 |
+| `subtitle_add` の件数 | (記録なし) 実測 55 本 | 手打ちが減ったか |
+| `subtitle_role` の件数 と 候補の件数 | (記録なし) 実測 13 件 | R4 の的中率。`apply` を既定にするかの材料 |
+| `comment_decor` の `bg_clamp` 警告 | 1 件 | R5 (0 件になるはず) |
+| 4 文字以下のテロップの件数 | 8 本 | 孤立テロップの吸収 (ver14 R3 / 未実装) が要るか |

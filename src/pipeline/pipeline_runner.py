@@ -497,7 +497,32 @@ def _review_timeline(context, timeline, mode="pipeline"):
                             created_at=getattr(context, "project_created_at", None))
         except Exception:  # noqa: BLE001
             _logger.warning("確定後のプロジェクト保存に失敗しました (処理は続行します)")
+        else:
+            _record_ai_learning(context)
     return edited
+
+
+# 書き出しの確定保存からも AI 版との差分を記録する
+# (R6 / docs/request/ver14/resolve1.md §6.1)
+#
+# 差分は編集画面の save_project でだけ取っていたため、**書き出し直前までの
+# 作業が記録に残らなかった**。実測では 19:42 の保存が最後の記録で、
+# 20:15 から 20:47 に置いた SE 10 本・オノマトペ 4 本・テロップ作業が
+# 1 行も残っていない (docs/analyze/20261129_editor_fixes.md §8)。
+#
+# 学習は編集の邪魔をしない (既存の _record_ai_learning と同じ方針): 失敗しても
+# 書き出しは続ける。plan_diff.save は直前の記録と同内容なら書かないため、
+# 画面の保存の直後に書き出した場合もファイルは増えない。
+def _record_ai_learning(context):
+    try:
+        from ..ai import plan_diff  # noqa: PLC0415 (重い import を遅らせる)
+
+        rows, path = plan_diff.record_for_project(context.project_path,
+                                                 context.settings)
+        if rows:
+            _logger.info("AI 版との差分を %d 件記録しました: %s", len(rows), path)
+    except Exception as e:  # noqa: BLE001 (学習の失敗で書き出しを壊さない)
+        _logger.warning("AI 版との差分を記録できませんでした: %s", e)
 
 
 # 音量解析・カット閾値の確認を行い、確定dBを volume_analysis.last_cut_db へ反映する

@@ -88,11 +88,14 @@ class AiRunResult:
 #                source.archive.curve へ残さないと、保存したプロジェクトを開いた
 #                ときに採点グラフの折れ線が出ない
 #                (docs/error/20261125/resolve.md §4 R3)。
+# comments     : comment_source.normalize_comments 済みのチャット
+#                (R4 / docs/request/ver14/resolve1.md §4.4)。素材の下ごしらえへ
+#                渡すと、配信者が読み上げた所のテロップへ候補の印が付く。
 def run_plan(input_path, settings, plan, target=None, project_path="",
              duration_sec=0.0, progress_cb=None, cancel_cb=None,
              vod_source=None, vod_scan=None, stack=None, media_dir="",
              prepare=None, vertical=True, rebase_plan=None, vertical_build=None,
-             report=None, curve=None, kept_ratio=1.0):
+             report=None, curve=None, kept_ratio=1.0, comments=None):
     stage_timer.reset()
     started_at = time.monotonic()
     if not input_path or not os.path.exists(input_path):
@@ -145,7 +148,11 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
                 input_path, settings, clip_settings,
                 {"index": position, "start": scene["source_start"],
                  "end": scene["source_end"], "score": 0.0},
-                ffmpeg_cfg, media_dir, use_timeline=True))
+                ffmpeg_cfg, media_dir, use_timeline=True,
+                # 読み上げコメントの候補付け (R4 / ver14 resolve1 §4.4)。
+                # 差し替えた prepare がこの引数を取らない場合に備えて
+                # チャットが無いときは渡さない (テストの足場を壊さない)。
+                **({"comments": comments} if comments else {})))
     if not prepared:
         raise AiPlanError(tr("EditPlan に使えるシーンがありません。"))
 
@@ -460,7 +467,7 @@ def run_ai(input_path, settings, provider=None, targets=None, analysis=None,
             cancel_cb=cancel_cb, vod_source=vod_source, prepare=prepare,
             vertical=vertical, report=report,
             curve=analysis.get("curve") or [],
-            kept_ratio=bundle.kept_ratio)
+            kept_ratio=bundle.kept_ratio, comments=comments)
         run.review = checked
         _write_report(run, plan, bundle, ranked, checked, settings)
         runs.append(run)

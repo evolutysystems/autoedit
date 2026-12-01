@@ -69,8 +69,11 @@ class KeptRatioTest(unittest.TestCase):
 
     # セルの長さで重みが付く (長いセルの無音ほど効く)
     def test_is_weighted_by_cell_length(self):
-        cells = [_cell(0, 90, 1.0), _cell(90, 135, 0.0)]
-        self.assertAlmostEqual(1.0 / 3.0, archive_pipeline.kept_ratio(cells), places=4)
+        # 無音 0.6 の 90s + 無音なしの 45s。無音は 54s なので残存率は 81/135 = 0.6。
+        # 長さを無視して ratio を平均すると 0.7 になる = 重みが効いていることの確認。
+        # (下限 _MIN_KEPT_RATIO に掛からない値を選んでいる)
+        cells = [_cell(0, 90, 0.6), _cell(90, 135, 0.0)]
+        self.assertAlmostEqual(0.6, archive_pipeline.kept_ratio(cells), places=4)
 
     def test_empty_means_no_conversion(self):
         self.assertEqual(1.0, archive_pipeline.kept_ratio([]))

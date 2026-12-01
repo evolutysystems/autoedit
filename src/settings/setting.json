@@ -240,20 +240,17 @@
             "autosave_suffix": ".autosave.json",
             "recent_limit": 10,
             "recent": [
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056_vertical3.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056_vertical2.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056_vertical.timeline.json",
                 "C:\\Users\\evolu\\Downloads\\20261127_PhilanthropicGoldenWombatYee-fryk6D-M6jdvxpq2_portrait.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938439428_vertical2.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056.ai_youtube_shorts.timeline_vertical.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056.ai_tiktok.timeline_vertical.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_youtube_shorts.timeline_vertical.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_tiktok.timeline_vertical.timeline.json",
-                "C:\\Users\\evolu\\Downloads\\20261105_RelievedResilientDinosaurWutFace-fuIcXHNN5Vr2Fi1k_source.timeline.json",
-                "C:\\Users\\evolu\\Downloads\\20261116_CourageousInspiringTaroOneHand-C-6wvX7Ae0y8F1ss_source.timeline.json",
-                "C:\\Users\\evolu\\Downloads\\tokuniomae.timeline.json",
-                "C:\\Users\\evolu\\Downloads\\tokuniomae_vertical.timeline.json"
+                "C:\\Users\\evolu\\Downloads\\20261105_RelievedResilientDinosaurWutFace-fuIcXHNN5Vr2Fi1k_source.timeline.json"
             ],
             "archive_suffix": ".archive",
             "recent_archive": [
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056.ai_youtube_long.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_youtube_long.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2916963434.archive.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2910070011.archive.timeline.json"
             ],
@@ -343,12 +340,12 @@
             "archive_graph_dock_redock_when_hidden": true,
             "remember_window_geometry": true,
             "window_geometry": {
-                "archive": "AdnQywADAAAAAAbHAAABBwAAC8YAAAVNAAAGxwAAASYAAAvGAAAFTQAAAAAAAAAADXAAAAbHAAABJgAAC8YAAAVN",
+                "archive": "AdnQywADAAAAAAYuAAAAIwAACy0AAAVuAAAGLgAAAEIAAAstAAAFbgAAAAAAAAAADXAAAAYuAAAAQgAACy0AAAVu",
                 "clip": "AdnQywADAAAAAAWkAAAAuAAACqMAAAUeAAAFpAAAANcAAAqjAAAFHgAAAAAAAAAADXAAAAWkAAAA1wAACqMAAAUe"
             },
             "splitter_state": {
                 "archive": {
-                    "main": "AAAA/wAAAAEAAAACAAAB6gAAAbYB/////wEAAAACAA==",
+                    "main": "AAAA/wAAAAEAAAACAAABrgAAAjQB/////wEAAAACAA==",
                     "upper": "AAAA/wAAAAEAAAACAAADBgAAAwUB/////wEAAAABAA=="
                 },
                 "clip": {
@@ -357,7 +354,7 @@
                 }
             },
             "window_min_visible_px": 120,
-            "archive_dock_state": "AAAA/wAAAAD9AAAAAQAAAAIAAATqAAAA3PwBAAAAAfsAAAAiAGEAcgBjAGgAaQB2AGUAUwBjAG8AcgBlAEcAcgBhAHAAaAEAAAAAAAAE6gAAAG8A////AAAE6gAAAw4AAAAEAAAABAAAAAgAAAAI/AAAAAA=",
+            "archive_dock_state": "AAAA/wAAAAD9AAAAAQAAAAIAAATqAAAA3PwBAAAAAfsAAAAiAGEAcgBjAGgAaQB2AGUAUwBjAG8AcgBlAEcAcgBhAHAAaAEAAAAAAAAE6gAAAG8A////AAAE6gAABBMAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
             "subtitle_color_swatch_width_px": 28,
             "subtitle_align_button_width_px": 56
         },

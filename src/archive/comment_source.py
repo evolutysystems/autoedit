@@ -5,7 +5,12 @@
 # 内部正規化フォーマット (resolve17 §4.3.2):
 #   [{"offset_sec": 1234.5, "user": "name", "text": "ｗｗｗ", "emotes": ["Kappa"]}]
 #   offset_sec = VOD 先頭からの相対秒。
+#
+# text_plain はエモート (emote) の断片を除いた本文 (R4 / ver14 resolve1 §4.2)。
+# 読み上げの突き合わせはエモート名を含めると一致しないため、比較用に別で持つ。
+# 採点 (ｗ数・コメント数) は従来どおり text を見るため、集計の値は変わらない。
 import json
+import os
 import re
 
 from ..utils.logger import get_logger
@@ -85,6 +90,7 @@ def _normalize_twitchdl_comment(comment):
     message = comment.get("message") or {}
     fragments = message.get("fragments") or []
     text_parts = []
+    plain_parts = []
     emotes = []
     for frag in fragments:
         if not isinstance(frag, dict):
@@ -93,12 +99,16 @@ def _normalize_twitchdl_comment(comment):
         emote = frag.get("emote")
         if emote and isinstance(emote, dict) and emote.get("emoteID"):
             emotes.append(str(emote["emoteID"]))
+            # エモートの断片は本文ではないため比較用の本文からは外す (R4 §4.2)
+            continue
+        plain_parts.append(frag.get("text") or "")
     commenter = comment.get("commenter") or {}
     user = commenter.get("displayName") if isinstance(commenter, dict) else ""
     return {
         "offset_sec": float(offset),
         "user": str(user or ""),
         "text": "".join(text_parts),
+        "text_plain": "".join(plain_parts),
         "emotes": emotes,
     }
 
@@ -114,10 +124,13 @@ def _coerce_normalized(item):
     emotes = item.get("emotes") or []
     if not isinstance(emotes, list):
         emotes = []
+    text = str(item.get("text", "") or "")
     return {
         "offset_sec": offset,
         "user": str(item.get("user", "") or ""),
-        "text": str(item.get("text", "") or ""),
+        "text": text,
+        # 古いデータ・他の取得方式では区別が無いため text をそのまま使う (§4.2)
+        "text_plain": str(item.get("text_plain", "") or "") or text,
         "emotes": [str(e) for e in emotes],
     }
 
@@ -155,6 +168,37 @@ def load_comments(path):
     comments = normalize_comments(raw)
     _logger.info("チャット読み込み: %d件 (%s)", len(comments), path)
     return comments
+
+
+# VOD の素材パスと VOD ID からチャット JSON の置き場を組む (R4 / ver14 resolve1 §4.4)
+#
+# twitch_source.download_chat が作る名前は `chat_{video_id}.json` で、素材 (VOD) と
+# 同じ作業フォルダへ置かれる。編集画面からのセクション追加・再開では採点時の配列を
+# 持っていないため、ここから読み直す。どちらかが分からなければ空文字を返す。
+def chat_path_for(vod_path, video_id):
+    name = str(video_id or "").strip()
+    source = str(vod_path or "").strip()
+    if not name or not source:
+        return ""
+    # 素材の隣 (= 作業フォルダ) を見る。空文字から abspath を取ると
+    # カレントディレクトリになってしまうため、先に空を弾いておく。
+    folder = os.path.dirname(os.path.abspath(source))
+    if not folder:
+        return ""
+
+    return os.path.join(folder, "chat_{0}.json".format(name))
+
+
+# VOD の素材パスと VOD ID からチャットを読む (読めなければ空配列)
+#
+# 「コメントが無ければコメント無しで続ける」は採点と同じ方針 (resolve17 §5)。
+# 読み上げの突き合わせ (comment_match) も候補が 0 件になるだけで処理は止まらない。
+def load_for_vod(vod_path, video_id):
+    path = chat_path_for(vod_path, video_id)
+    if not path or not os.path.isfile(path):
+        return []
+
+    return load_comments(path)
 
 
 # 動画全体の平均コメント数/分を返す (急増ボーナス判定の基準)。duration<=0 や無コメントなら 0。

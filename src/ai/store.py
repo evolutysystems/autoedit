@@ -61,6 +61,26 @@ def diff_path(project_path, root="", stamp=None):
         time.strftime("%Y%m%d-%H%M%S", moment), name or "project"))
 
 
+# 同じプロジェクトの差分のうち、最後に書いたもののパスを返す (R6 / ver14 §6.1)。
+#
+# ファイル名は <日時>_<プロジェクト名>.json なので、名前の昇順が時間の昇順になる。
+# 無ければ空文字。plan_diff.save が「直前と同じ内容なら書かない」判断に使う。
+def latest_diff(project_path, root=""):
+    folder = diffs_dir(root)
+    name = slugify(os.path.splitext(os.path.basename(str(project_path or "")))[0])
+    if not name or not os.path.isdir(folder):
+        return ""
+    suffix = "_{0}.json".format(name)
+    try:
+        rows = [entry for entry in os.listdir(folder) if entry.endswith(suffix)]
+    except OSError:
+        return ""
+    if not rows:
+        return ""
+
+    return os.path.join(folder, max(rows))
+
+
 def slugify(value):
     text = _SLUG_SAFE.sub("_", str(value or "").strip())
 

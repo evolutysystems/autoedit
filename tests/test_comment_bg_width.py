@@ -14,9 +14,14 @@
 #   ・細い英数字では従来より**狭く**なること (無駄に広い箱も直る)
 #   ・縁取りのぶん箱が左右へ広がること
 #   ・読めないフォント / 設定 OFF では従来の固定係数へ落ちること
+#
+# 追加 (R5 / docs/request/ver14/resolve1.md §5):
+#   ・コメント役割の**折り返し幅**が余白・内側余白・縁取りを引いた実効幅になること
+#     折り返しを配信者と同じ幅 (1820px) で行っていたため、箱だけがキャンバスへ
+#     詰められて文字がはみ出していた (実測の警告: 推定幅 2018px / 使える幅 1920px)。
 import unittest
 
-from src.modules import comment_decor, font_advance
+from src.modules import comment_decor, font_advance, subtitle_generator
 from src.settings.settings_window import DEFAULT_SETTINGS
 
 # 利用者の環境に合わせた設定 (同梱フォント / font_size 130 / 縁取り 10)
@@ -201,6 +206,88 @@ class FallbackTest(unittest.TestCase):
     def test_empty_font_family(self):
         extent = comment_decor.text_extent(_item("WWWWW"), _cfg(font_family=""))
         self.assertFalse(extent["measured"])
+
+
+# ------------------------------------------------------------------
+# R5 コメント役割の折り返し幅 (ver14 resolve1 §5)
+# ------------------------------------------------------------------
+class CommentWrapWidthTest(unittest.TestCase):
+
+    CANVAS = 1920
+
+    def setUp(self):
+        comment_decor.reset_warnings()
+        font_advance.reset_cache()
+        self.cfg = _cfg(wrap_mode="width")
+        if font_advance.metrics_for(_FONT, self.cfg) is None:
+            self.skipTest("同梱フォントを読めない環境")
+        self.plain = subtitle_generator.build_text_measure(self.cfg, self.CANVAS)
+        self.comment = subtitle_generator.build_text_measure(
+            self.cfg, self.CANVAS, role=comment_decor.ROLE_COMMENT)
+        if self.plain.mode != "width":
+            self.skipTest("実寸の折り返しが使えない環境")
+
+    # ⑮ 折り返し幅が margin_l / margin_r と内側余白・縁取りを引いた値になる
+    def test_the_comment_width_subtracts_the_margins(self):
+        cfg = self.cfg
+        expected = (self.CANVAS - cfg["comment_margin_l"]
+                    - cfg["comment_margin_r"]
+                    - cfg["comment_bg_padding_px"] * 2
+                    - cfg["outline_width"])
+
+        self.assertAlmostEqual(expected, self.comment.limit, places=6)
+        self.assertLess(self.comment.limit, self.plain.limit,
+                        "コメントは配信者より狭い")
+
+    # ⑯ 実測の 1 本 (推定幅 2018px) が箱に収まる
+    #
+    # 折り返した各行の幅 + 文字の左端 (comment_margin_l) + 内側余白 + 縁取りが
+    # キャンバスを超えないこと = 背景の箱を詰めずに済むこと。
+    def test_a_measured_overflowing_line_now_fits(self):
+        cfg = self.cfg
+        text = "だってもうパーツなくてチームメイトの使ってるもん"
+        wrapped = subtitle_generator.wrap_lines(
+            text, cfg["min_line_length"], cfg["max_line_length"],
+            "budoux", measure=self.comment)
+
+        for line in wrapped.split(chr(92) + "N"):
+            box = comment_decor.background_box(
+                _item(line), cfg, self.CANVAS, 1080, text=line)
+            self.assertIsNotNone(box)
+            self.assertFalse(box["clamped"],
+                             "行 '%s' で背景を詰めている" % line)
+
+    # 配信者の役割は従来と完全に同じ幅 (回帰)
+    def test_the_streamer_width_is_unchanged(self):
+        cfg = self.cfg
+        expected = (self.CANVAS - cfg["margin_l"] - cfg["margin_r"]
+                    - cfg["outline_width"] * 2)
+
+        self.assertAlmostEqual(expected, self.plain.limit, places=6)
+        self.assertAlmostEqual(
+            expected,
+            subtitle_generator.build_text_measure(cfg, self.CANVAS,
+                                                  role="streamer").limit,
+            places=6)
+
+    # 背景の箱を出さない設定では内側余白を引かない
+    def test_without_the_background_only_the_margins_are_removed(self):
+        cfg = _cfg(wrap_mode="width", comment_bg_enabled=False)
+        measure = subtitle_generator.build_text_measure(
+            cfg, self.CANVAS, role=comment_decor.ROLE_COMMENT)
+        expected = (self.CANVAS - cfg["comment_margin_l"]
+                    - cfg["comment_margin_r"] - cfg["outline_width"])
+
+        self.assertAlmostEqual(expected, measure.limit, places=6)
+
+    # wrap_mode="length" の環境では従来どおり文字数で折る (役割を見ない)
+    def test_length_mode_is_not_affected(self):
+        cfg = _cfg(wrap_mode="length")
+        measure = subtitle_generator.build_text_measure(
+            cfg, self.CANVAS, role=comment_decor.ROLE_COMMENT)
+
+        self.assertEqual("length", measure.mode)
+        self.assertEqual(cfg["max_line_length"], measure.limit)
 
 
 if __name__ == "__main__":

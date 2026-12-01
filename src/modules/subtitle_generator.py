@@ -94,6 +94,12 @@ _DEFAULT_ROLE = "streamer"
 # コメント役割 (ver3 resolve11)。配置・アイコン・背景の対象になる。
 _ROLE_COMMENT = "comment"
 
+# 語間 (ポーズ) をどの時間で測るか (R1 / docs/request/ver14/resolve1.md §1.3)
+#   "effective" : 無音カットで取り除いた分を引いた実効の間 (= Timeline 上の間)
+#   "source"    : 素材時間 (従来)。取り除いた無音も間として数える
+_PAUSE_BASIS_EFFECTIVE = "effective"
+_PAUSE_BASIS_SOURCE = "source"
+
 
 # HTML #RRGGBB を ASS PrimaryColour (&H00BBGGRR) へ変換する
 # 6桁でない不正値は白(&H00FFFFFF)へフォールバックする
@@ -388,7 +394,13 @@ class TextMeasure:
 #
 # フォントを読めない / wrap_mode="length" のときは文字数の物差しを返すため、
 # 呼び出し側は分岐を持たなくてよい。
-def build_text_measure(subtitle_cfg, canvas_width=0):
+#
+# role にコメント役割を渡すと、コメント枠の実効幅で折り返す
+# (R5 / docs/request/ver14/resolve1.md §5)。コメントの文字は comment_margin_l から
+# 始まり、背景の角丸の箱 (comment_bg_padding_px) と縁取りのぶん外へ張り出すため、
+# 配信者のテロップと同じ幅で折ると**箱から文字がはみ出す**
+# (実測の警告: 推定幅 2018px / 使える幅 1920px)。
+def build_text_measure(subtitle_cfg, canvas_width=0, role=None):
     cfg = subtitle_cfg or {}
     min_chars = _to_int(cfg.get("min_line_length"), 15)
     max_chars = _to_int(cfg.get("max_line_length"), 20)
@@ -412,10 +424,13 @@ def build_text_measure(subtitle_cfg, canvas_width=0):
             "(wrap_mode=width)", family)
         return length_measure
 
-    margin_l = _to_int(cfg.get("margin_l"), 40)
-    margin_r = _to_int(cfg.get("margin_r"), 40)
     outline = _to_int(cfg.get("outline_width"), 3)
-    usable = width - margin_l - margin_r - outline * 2
+    if str(role or "") == _ROLE_COMMENT:
+        margin_l, margin_r, usable = _comment_usable_width(cfg, width, outline)
+    else:
+        margin_l = _to_int(cfg.get("margin_l"), 40)
+        margin_r = _to_int(cfg.get("margin_r"), 40)
+        usable = width - margin_l - margin_r - outline * 2
     if usable <= 0:
         _logger.warning(
             "余白と縁取りが出力幅を超えているため折り返しを文字数で行います "
@@ -425,10 +440,34 @@ def build_text_measure(subtitle_cfg, canvas_width=0):
     ratio = _to_float(cfg.get("min_line_ratio"), 0.5)
     ratio = min(max(ratio, 0.0), 1.0)
     _logger.info(
-        "テロップの折り返しを実寸で行います: 1 行 %.0fpx (フォント %s / サイズ %d / G5)",
-        usable, family or "(既定)", size)
+        "テロップの折り返しを実寸で行います: 1 行 %.0fpx "
+        "(フォント %s / サイズ %d / 役割 %s / G5)",
+        usable, family or "(既定)", size, str(role or "streamer"))
     return TextMeasure(usable, usable * ratio,
                        lambda s: metrics.text_width(s, size), "width")
+
+
+# コメント役割の 1 行に使える幅 (R5 / ver14 resolve1 §5.2)
+#
+#   キャンバス幅 − 左余白 − 右余白 − 背景の内側余白 × 2 − 縁取りの張り出し
+#
+# 幅はすべて設定から計算する (ハードコード禁止 / docs/CLAUDE.md)。
+# comment_margin_* が無い古い設定では配信者と同じ余白へ落ちる。
+# 戻り値: (左余白, 右余白, 1 行に使える幅)
+def _comment_usable_width(cfg, width, outline):
+    margin_l = _to_int(cfg.get("comment_margin_l"),
+                       _to_int(cfg.get("margin_l"), 40))
+    margin_r = _to_int(cfg.get("comment_margin_r"),
+                       _to_int(cfg.get("margin_r"), 40))
+    # 背景の箱を出さない設定なら内側余白も縁取りも要らない
+    if cfg.get("comment_bg_enabled", True):
+        pad = max(_to_int(cfg.get("comment_bg_padding_px"), 24), 0)
+        bleed = (max(outline, 0)
+                 if cfg.get("comment_bg_include_outline", True) else 0)
+    else:
+        pad = 0
+        bleed = max(outline, 0)
+    return margin_l, margin_r, width - margin_l - margin_r - pad * 2 - bleed
 
 
 # 折り返し用のフォントメトリクスを取る (読めなければ None)
@@ -2466,6 +2505,27 @@ def _resolve_word_cut(word, keep_segments, cursor=0,
     return index, _clamp_word_to_cut(word, keep_segments[index]), cursor
 
 
+# 2 つの素材時刻の間に「残っている」時間の合計を返す (= Timeline 上で空く間)
+# (R1 / docs/request/ver14/resolve1.md §1.2)
+#
+# 無音カットで取り除かれた無音は視聴者には存在しないため、区切りの判定で
+# 「間」として数えてはいけない。keep_segments は時間順に並んでいるので、
+# cursor (直前語が属したカット番号) から前へ走るだけで足りる。
+def _kept_between(keep_segments, start, end, cursor=0):
+    if end <= start:
+        return 0.0
+    segments = keep_segments or []
+    total = 0.0
+    for index in range(max(int(cursor), 0), len(segments)):
+        seg_start, seg_end = segments[index]
+        if seg_end <= start:
+            continue
+        if seg_start >= end:
+            break
+        total += min(seg_end, end) - max(seg_start, start)
+    return total
+
+
 # 単語列から 1 テロップを作る (resolve6 §11-4)
 # start/end は単語の実時間。本文は認識時と同じ整形 (フィラー除去＋改行) を掛け直す。
 # template は先頭語を出した認識セグメント (付随キーを引き継ぐため)。
@@ -2507,6 +2567,11 @@ def _item_from_words(words, wrap=None, template=None):
 # max_chars      : 上限文字数 (これを超えるときは必ず切る)
 # max_cut_gap_sec: 取り除かれた無音がこれを超えたら文脈が切れたとみなす (0 で無制限)
 # attach_tolerance_sec: カットの外へこぼれた単語を拾う許容差 (0 で拾わない / R6)
+# pause_basis    : 語間をどの時間で測るか (R1 / ver14 resolve1 §1.3)。
+#                  "effective" (既定) = 取り除いた無音を引いた実効の間。
+#                  "source" = 素材時間 (従来)。
+# carry_on_boundary_break: 間が無いのに切る区切り (カット頭・認識セグメント境界)
+#                  でも文節境界まで戻すか (R2 / §2.2)。
 #
 # 単語が取れない item は他と混ぜられないためそのまま 1 本で通す (安全側 / R4)。
 # 戻り値: (items, テロップ件数)
@@ -2519,6 +2584,8 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
                             merge_max_pause_sec=0.0,
                             split_max_pause_sec=0.0,
                             split_on_phrase_boundary=False,
+                            carry_on_boundary_break=True,
+                            pause_basis=_PAUSE_BASIS_EFFECTIVE,
                             measure=None, max_lines=0):
     out = []
     buf = []          # 現在のテロップへ積んだ単語
@@ -2527,6 +2594,11 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
     last_cut = None   # 直前語が属したカット番号
     last_end = None   # 直前語の終了 (素材時間)
     cursor = 0        # keep_segments の走査位置
+    # 間をどの時間で測るか (R1 / §1.3)。keep_segments が無い = 何も取り除いて
+    # いないため、実効の間と素材時間は同じ値になる (安全に従来へ落ちる)。
+    effective_pause = (
+        str(pause_basis or _PAUSE_BASIS_EFFECTIVE).strip().lower()
+        != _PAUSE_BASIS_SOURCE) and bool(keep_segments)
 
     # 積んだ単語を 1 本のテロップとして確定する。
     # keep に単語を残して返すと、その語は次のテロップの先頭へ繰り越される (G3)。
@@ -2564,8 +2636,24 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
                 over = not _fits_within(buf_len, text, max_chars, measure, buf,
                                         wrap=wrap, max_lines=max_lines)
                 # B4: 取り除かれた無音が長い (文脈が切れている)
-                pause = (float(word["start"]) - last_end) if last_end is not None else 0.0
-                far = max_cut_gap_sec > 0 and pause > max_cut_gap_sec
+                # ここだけは**素材時間**で測る。「取り除かれた量がこれを超えたら
+                # 文脈が切れた」という設定であり、消えた量を見るのが定義である
+                # (R1 / ver14 resolve1 §1.2 の表)。
+                src_pause = ((float(word["start"]) - last_end)
+                             if last_end is not None else 0.0)
+                far = max_cut_gap_sec > 0 and src_pause > max_cut_gap_sec
+                # 区切りの判定に使う「間」は Timeline 上で実際に空く時間で測る
+                # (R1 / §1.2)。素材時間のままだと、無音カットで取り除いた無音まで
+                # 間に数え、**視聴者には存在しない間**で切ってしまう。
+                # 既定の組み合わせ (最小無音 0.60s / split_max_pause_sec 1.0s) では
+                # 1 秒以上消したカット境界で必ず torn が立ち、下限文字数を飛び越えて
+                # 語の途中で切れていた (§1.1)。
+                if last_end is None or not effective_pause:
+                    pause = src_pause
+                else:
+                    pause = _kept_between(keep_segments, last_end,
+                                          float(word["start"]),
+                                          max(int(last_cut or 0), 0))
                 enough = buf_len >= min_chars
                 # B2: 別のカットへ移った (= カット頭から次のテロップが始まる)
                 crossed = cut != last_cut
@@ -2587,8 +2675,23 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
                 if over or far or torn or (enough and soft):
                     # G3: 上限超過で切るときは文節境界まで戻す。
                     # 単語境界で切ると文の途中で切れ、手で分割し直すことになる。
-                    keep = (_phrase_carry(buf, wrap) if over and split_on_phrase_boundary
-                            else 0)
+                    #
+                    # R2 (ver14 resolve1 §2.2): **間が無いのに切る区切り**
+                    # (カット頭 / 認識セグメント境界) でも戻す。R1 で幻の torn が
+                    # 消えても、下限を満たした長いテロップの末尾がカット頭で割れる
+                    # (実測「…よく見るんだゲ」「ームの指示無視か」)。
+                    # 戻さない区切り:
+                    #   paused / torn … 実効の間がある。本文が間をまたいで動くと
+                    #                   音と合わなくなる
+                    #   ended        … 文末記号で既に切り口が整っている
+                    #   far          … 取り除いた無音が長い (文脈が切れている)
+                    boundary_break = ((crossed or boundary)
+                                      and not paused and not ended
+                                      and not torn and not far)
+                    carry_here = over or (boundary_break
+                                          and carry_on_boundary_break)
+                    keep = (_phrase_carry(buf, wrap)
+                            if carry_here and split_on_phrase_boundary else 0)
                     flush(keep=keep)
             if not buf:
                 buf_item = item
@@ -2883,17 +2986,29 @@ def recognize_for_timeline(context, keep_segments):
                 # 上限超過は文節境界まで戻して切る (G3)
                 split_on_phrase_boundary=bool(
                     eff_cfg.get("split_on_phrase_boundary", False)),
+                # カット頭・認識セグメント境界でも文節境界まで戻す (R2 / ver14)
+                carry_on_boundary_break=bool(
+                    eff_cfg.get("carry_on_boundary_break", True)),
+                # 語間を実効の間で測る (R1 / ver14)
+                pause_basis=str(eff_cfg.get("pause_basis",
+                                            _PAUSE_BASIS_EFFECTIVE)),
                 measure=item_measure,
                 # 折り返した結果の行数でも上限を見る (H1 / §12.4)
                 max_lines=max_lines)
+            # 間の基準をログへ明記する (R1 / ver14 resolve1 §8)。
+            # 「実効」= 無音カットで取り除いた分を引いた間で判定している。
+            basis = ("実効"
+                     if str(eff_cfg.get("pause_basis",
+                                        _PAUSE_BASIS_EFFECTIVE)).strip().lower()
+                     != _PAUSE_BASIS_SOURCE else "素材")
             _logger.info(
                 "テロップ単位を再構成: %d 件 (下限 %d 文字 / 上限 %s / "
-                "間で切る %.2fs / 繋ぐ %.2fs)",
+                "間で切る %.2fs / 繋ぐ %.2fs / 間の基準=%s)",
                 count, min_chars,
                 f"{item_measure.limit:.0f}px" if item_measure.mode == "width"
                 else f"{max_chars} 文字",
                 float(eff_cfg.get("split_min_pause_sec", 0.0)),
-                float(eff_cfg.get("merge_max_pause_sec", 0.0)))
+                float(eff_cfg.get("merge_max_pause_sec", 0.0)), basis)
         else:
             # カットごとに必ず 1 本 (第2部 R1 / 旧挙動への退路)
             timeline_items, added = split_items_by_keep_segments(

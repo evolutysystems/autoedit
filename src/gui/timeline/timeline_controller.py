@@ -292,7 +292,15 @@ class TimelineController(QObject):
         ids = [i for i in (clip_ids or []) if i]
         if len(ids) < 2:
             return False
-        return self.execute(commands.MergeSubtitles(ids, wrap=self._subtitle_wrap()))
+        # コメント枠は実効幅が狭いため役割ごとの物差しで折る (R5 / ver14 resolve1 §5)
+        return self.execute(commands.MergeSubtitles(
+            ids, wrap=self._subtitle_wrap(self._role_of(ids[0]))))
+
+    # クリップの役割を返す (見つからなければ空 = 配信者と同じ扱い)
+    def _role_of(self, clip_id):
+        clip = self._timeline.clip_by_id(clip_id) if clip_id else None
+
+        return str(getattr(clip, "role", "") or "")
 
     # 再生ヘッド位置で字幕を 2 本へ分ける (G4)。
     # 本文は既定では分けずに複製する (ver9 要望)。
@@ -305,14 +313,15 @@ class TimelineController(QObject):
 
     # 本文の整形関数 (改行の引き直し) を返す
     # 結合すると行が長くなるため、現在の折り返し設定で引き直す必要がある。
-    def _subtitle_wrap(self):
+    # role にコメントを渡すと、コメント枠の実効幅で折る (R5 / ver14 resolve1 §5)。
+    def _subtitle_wrap(self, role=None):
         from ...modules import subtitle_generator  # noqa: PLC0415 (重い import を遅らせる)
 
         cfg = self._settings.get("subtitle", {})
         profile = getattr(self._timeline, "output_profile", None) or {}
         width = int(profile.get("width") or
                     self._settings.get("ffmpeg", {}).get("output_width", 0) or 0)
-        measure = subtitle_generator.build_text_measure(cfg, width)
+        measure = subtitle_generator.build_text_measure(cfg, width, role=role)
         min_len = int(cfg.get("min_line_length", 15))
         max_len = int(cfg.get("max_line_length", 20))
         engine = str(cfg.get("wrap_engine", "budoux")).strip().lower()

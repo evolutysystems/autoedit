@@ -28,6 +28,14 @@ KIND_REORDER = "reorder"
 KIND_SUBTITLE_TEXT = "subtitle_text"
 KIND_SUBTITLE_MOVE = "subtitle_move"
 KIND_SUBTITLE_STYLE = "subtitle_style"
+# テロップの増減と役割 (R6 / docs/request/ver14/resolve1.md §6.2)
+#
+# 実測では手で足したテロップ 55 本と S1 から S2 への役割変更 13 件が
+# **差分ゼロ**だった。AI 版にしか無い / 人手版にしか無いテロップを数える
+# 種類が無かったためである (docs/analyze/20261129_editor_fixes.md §8)。
+KIND_SUBTITLE_ADD = "subtitle_add"
+KIND_SUBTITLE_REMOVE = "subtitle_remove"
+KIND_SUBTITLE_ROLE = "subtitle_role"
 KIND_ANIMATION_ADD = "animation_add"
 KIND_ANIMATION_REMOVE = "animation_remove"
 KIND_ANIMATION_CHANGE = "animation_change"
@@ -91,15 +99,42 @@ def is_excluded(project_path, settings):
     return False
 
 
+# 差分を置き場へ書く。**直前の記録と内容が同じなら書かない** (R6 / §6.1)。
+#
+# 書き出しの確定保存からも記録するようにしたため、1 回の編集で保存が 2 回走る
+# (画面の保存 -> 書き出し時の上書き)。同じ内容のファイルが並ぶと
+# 「何回直したか」を数えるときに二重になるため、同内容なら前の記録を残す。
 def save(rows, project_path, settings, root=""):
     from . import store
 
     if not rows:
         return ""
+    payload = {"project": os.path.basename(str(project_path or "")),
+               "count": len(rows), "diffs": rows}
+    previous = store.latest_diff(project_path, root=root)
+    if previous and _same_diffs(store.load_json(previous), payload):
+        _logger.info("差分は直前の記録と同じでした (書きません): %s", previous)
 
-    return store.save_json({"project": os.path.basename(str(project_path or "")),
-                            "count": len(rows), "diffs": rows},
-                           store.diff_path(project_path, root))
+        return previous
+
+    return store.save_json(payload, store.diff_path(project_path, root))
+
+
+# 2 つの差分レコードが同じ内容か (§6.1)。
+# 比べるのは差分の中身だけ。利用者や AI が後から書き足した user_note /
+# hypothesis は見ない (書き足した側を消さないため)。
+def _same_diffs(before, after):
+    if not isinstance(before, dict):
+        return False
+
+    return (_comparable(before.get("diffs")) == _comparable(after.get("diffs"))
+            and str(before.get("project", "")) == str(after.get("project", "")))
+
+
+def _comparable(rows):
+    return [{key: value for key, value in (row or {}).items()
+             if key not in ("user_note", "hypothesis")}
+            for row in (rows or [])]
 
 
 # ---- シーン (カット・削除・追加・並べ替え) ------------------------------
@@ -182,23 +217,45 @@ def _subtitle_diffs(old_map, new_map, tolerance, plan, bundle):
     for old in old_map.subtitles:
         new = _nearest(new_map.subtitles, old, tolerance, used)
         if new is None:
+            # AI 版にしか無いテロップ = 人間が消した (R6 / §6.2)
+            rows.append(_row(KIND_SUBTITLE_REMOVE, old["vod_start"],
+                             old["vod_end"],
+                             ai={"text": old["text"], "role": old["role"]},
+                             human={}, delta={}, plan=plan, bundle=bundle))
             continue
         used.add(id(new))
         rows.extend(_one_subtitle(old, new, plan, bundle))
 
     for new in new_map.subtitles:
-        if id(new) in used or not _is_emphasized(new):
+        if id(new) in used:
             continue
-        # AI 版に無いテロップで、強調が付いているもの (人間が足した山)
-        rows.append(_row(KIND_EMPHASIS_ADD, new["vod_start"], new["vod_end"],
-                         ai={}, human=_look(new), delta={}, plan=plan,
-                         bundle=bundle))
+        # AI 版に無いテロップで、強調が付いているもの (人間が足した山)。
+        # 強調の有無で種類を分ける: 山の演出と、ただの打ち足しは別の学びである。
+        if _is_emphasized(new):
+            rows.append(_row(KIND_EMPHASIS_ADD, new["vod_start"], new["vod_end"],
+                             ai={}, human=_look(new), delta={}, plan=plan,
+                             bundle=bundle))
+            continue
+        # 人手版にしか無いテロップ = 人間が足した (R6 / §6.2)
+        rows.append(_row(KIND_SUBTITLE_ADD, new["vod_start"], new["vod_end"],
+                         ai={},
+                         human={"text": new["text"], "role": new["role"],
+                                "track_id": new["track_id"]},
+                         delta={"chars": len(new["text"])},
+                         plan=plan, bundle=bundle))
 
     return rows
 
 
 def _one_subtitle(old, new, plan, bundle):
     rows = []
+    # 役割 (載っているトラック) が変わった = S1 の文字起こしをコメント枠へ移した
+    # (R6 / §6.2)。実測ではこれが 13 件あり、1 件も記録されていなかった。
+    if (old["role"], old["track_id"]) != (new["role"], new["track_id"]):
+        rows.append(_row(KIND_SUBTITLE_ROLE, old["vod_start"], old["vod_end"],
+                         ai={"role": old["role"], "track_id": old["track_id"]},
+                         human={"role": new["role"], "track_id": new["track_id"]},
+                         delta={}, plan=plan, bundle=bundle))
     if old["text"] != new["text"]:
         rows.append(_row(KIND_SUBTITLE_TEXT, old["vod_start"], old["vod_end"],
                          ai={"text": old["text"]}, human={"text": new["text"]},
@@ -410,14 +467,17 @@ class _VodMap:
 
         return offsets
 
+    # kind のトラックに載っているクリップを時間順で返す。
+    # どのトラックに載っていたかも要る (テロップの役割変更を見るため / R6 §6.2)。
     def _clips(self, kind):
         clips = []
         for track in self._data.get("tracks") or []:
             if not isinstance(track, dict) or str(track.get("kind")) != kind:
                 continue
+            track_id = str(track.get("id", "") or "")
             for clip in track.get("clips") or []:
                 if isinstance(clip, dict):
-                    clips.append(clip)
+                    clips.append(dict(clip, _track_id=track_id))
         clips.sort(key=lambda clip: float(clip.get("timeline_start", 0.0) or 0.0))
 
         return clips
@@ -467,6 +527,7 @@ class _VodMap:
                 "vod_end": self.to_vod(max(end - 1e-3, start)),
                 "text": str(clip.get("text", "") or ""),
                 "role": str(clip.get("role", "") or ""),
+                "track_id": str(clip.get("_track_id", "") or ""),
                 "animation": str(clip.get("animation", "") or ""),
                 "color": str(clip.get("color", "") or ""),
                 "outline_color": str(clip.get("outline_color", "") or ""),

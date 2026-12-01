@@ -30,7 +30,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ...archive import clip_writer, project_resume, twitch_source, vod_range, vod_rebase
+from ...archive import (clip_writer, comment_source, project_resume,
+                        twitch_source, vod_range, vod_rebase)
 from ...exceptions import DiskSpaceError, PipelineCancelled
 from ...i18n import tr
 from ...modules import ffmpeg_runner
@@ -749,7 +750,10 @@ class ArchiveTimelineDialog(TimelineEditorDialog):
             # 採点時に VOD 全体で測った音量。追加セクションだけ基準が変わるのを防ぐ (§4.4)
             vod_analysis=archive_timeline.vod_analysis_record(self.controller.timeline),
             ffmpeg_dir=self._ffmpeg_dir(),
-            vod_duration_sec=self._vod_duration)
+            vod_duration_sec=self._vod_duration,
+            # 読み上げコメントの判定に使う VOD ID (R4 / ver14 resolve1 §4.4)。
+            # 元 VOD が手元にある場合も要るため vod_source とは別に渡す。
+            chat_video_id=str((self._vod_source or {}).get("video_id", "") or ""))
         self._section_worker.progress.connect(self._on_section_progress)
         self._section_worker.finished_ok.connect(
             lambda entries, _plan=plan: self._on_section_ready(entries, _plan))
@@ -1041,9 +1045,11 @@ class _SectionPrepareWorker(QThread):
     #                    (ver9 resolve5 §4.7)。None なら従来どおり source_path を使う。
     # vod_analysis     : VOD 全体で測った音量 (§4.4)。既存セクションと基準を揃える。
     # vod_duration_sec : 元動画の全長 (分かっていれば取得範囲の終端を丸めるのに使う)
+    # chat_video_id    : チャット JSON を読み直すための VOD ID
+    #                    (R4 / ver14 resolve1 §4.4)。空なら読み上げの判定を行わない。
     def __init__(self, source_path, settings, clip_settings, jobs, workdir, parent=None,
                  vod_source=None, vod_analysis=None, ffmpeg_dir=None,
-                 vod_duration_sec=0.0):
+                 vod_duration_sec=0.0, chat_video_id=""):
         super().__init__(parent)
         self._source_path = source_path
         self._settings = settings
@@ -1055,12 +1061,25 @@ class _SectionPrepareWorker(QThread):
         self._vod_analysis = vod_analysis
         self._ffmpeg_dir = ffmpeg_dir
         self._vod_duration_sec = float(vod_duration_sec or 0.0)
+        # 読み上げコメントの判定に使うチャット (R4 / ver14 resolve1 §4.4)。
+        # 採点時の配列は編集画面まで来ていないため、VOD の隣の chat_<id>.json を
+        # 読み直す。None = まだ読んでいない / [] = 読めなかった (候補なしで続ける)。
+        self._chat_video_id = str(chat_video_id or "")
+        self._chat_comments = None
         # 無音カットの指定ごとの clip_settings の控え (ver13 resolve1 §3 R2)。
         # 値は 2 通りしか無いため、区間の数だけ deepcopy しない。
         self._settings_variants = {}
 
     def cancel(self):
         self._cancelled = True
+
+    # チャットを 1 回だけ読む (読めなければ空配列 / R4 §4.4)
+    def _comments(self):
+        if self._chat_comments is None:
+            self._chat_comments = comment_source.load_for_vod(
+                self._source_path, self._chat_video_id)
+
+        return self._chat_comments
 
     # job の指定で無音カットの有無だけを差し替えた clip_settings を返す。
     # 画面が持つ設定は書き換えない (次の追加・保存・プレビューへ漏らさないため)。
@@ -1151,7 +1170,8 @@ class _SectionPrepareWorker(QThread):
                 entry = clip_writer.prepare_one_clip(
                     source, self._settings, self._clip_settings_for(job), job,
                     ffmpeg_cfg, self._workdir, use_timeline=True, progress_cb=phase,
-                    vod_analysis=self._vod_analysis, source_origin_sec=origin)
+                    vod_analysis=self._vod_analysis, source_origin_sec=origin,
+                    comments=self._comments())
                 self._keep_intro_source(entry, source, origin, ffmpeg_cfg)
                 entries.append(entry)
             self.progress.emit(1.0, tr("準備が完了しました"))

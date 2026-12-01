@@ -56,7 +56,8 @@ def scoring_mode(settings):
 # 換算にはこれで足りる。実測では素材 840s → 残す 430.6s (51%) だった。
 #
 # ai/config.MIN_KEPT_RATIO と同じ下限を持つ (archive/ は ai/ を import しないため写し)。
-_MIN_KEPT_RATIO = 0.2
+# 0.2 → 0.45 (2026-11-29 の応急 / 理由は ai/config.MIN_KEPT_RATIO のコメント)。
+_MIN_KEPT_RATIO = 0.45
 
 
 def kept_ratio(cells):
