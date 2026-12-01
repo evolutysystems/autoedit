@@ -187,6 +187,7 @@ CATALOG = {
     'ここに打つ': 'Add here',
     'ここへ再生ヘッドを移動': 'Move the playhead here',
     'ここへ移動': 'Go here',
+    'この区間だけ無音カットの有無を決めます。追加したあとも Timeline で戻せます': 'Decide whether silence cut applies to this range only. You can undo it on the Timeline after adding',
     'このクリップから縦動画プロジェクトを作成...': 'Create a portrait project from this clip...',
     'このクリップにはすでにぼかしが掛かっています。': 'This clip is already blurred.',
     'このクリップにはぼかしが掛かっていません。': 'This clip has no blur applied.',
