@@ -162,6 +162,7 @@ src/
 │   ├── project_library_dialog.py / project_resume_row.py / project_thumbnail.py
 │   ├── account_tab.py / subscription_window.py / points_indicator.py / billing_workers.py
 │   ├── theme.py             デザイントークンの唯一の出どころ (QSS 生成)
+│   ├── tutorial/            初回チュートリアル (state = 進行状態 / registry = 部品の名前表)
 │   └── timeline/            Timeline 編集画面 (view / controller / preview / ぼかし指定 ほか)
 ├── settings/
 │   ├── setting.json         設定の実体
@@ -523,7 +524,7 @@ Timeline
 * 設定画面に出さない項目がある (モデルのパス・しきい値・互換フラグなど)。
   それらは `setting.json` を直接編集して調整する。
 
-### 6.2 セクション一覧 (全 19)
+### 6.2 セクション一覧 (全 20)
 
 | セクション | 内容 | 主な利用者 |
 |---|---|---|
@@ -546,6 +547,7 @@ Timeline
 | `telemetry` | ログ送信の有無・保持日数・キュー上限・送信間隔 | ログ送信 |
 | `blur` | 機能の有効/無効、UI 表示、検出モデル、追従、描画、編集画面 | ぼかし |
 | `ui` | 言語・テーマ・アクセント・ガラスの不透明度・背景・メイン画面の寸法 | 画面全体 |
+| `tutorial` | 初回チュートリアル (有効/自動表示・章ごとの ON/OFF・コーチマークとウィザードの寸法) と**進行状態** `tutorial.state` (ウィザード完了・スキップ・完了した章・予約した章) | チュートリアル |
 
 ### 6.3 経路の分岐に効く代表キー
 
@@ -571,6 +573,12 @@ Timeline
   **移行フラグ**を足して 1 回だけ書き換える (`metric_migrated` / `ripple_delete_migrated` /
   `blackout_migrated` / `legacy_cache_checked` など)。
 * 既存キーの意味・型は変えない。意味を変えるときは新しいキーを足す。
+* **保存の出口で剥がす/守るもの** (`save_settings`)。画面は自分が読んだ設定を丸ごと
+  保存するため、ここへ寄せないと「開いたままだった画面」が値を巻き戻す。
+  - 実行時だけの出力キャンバス解決値は保存しない (ver11 resolve2 R2)。
+  - チュートリアルの進行状態 `tutorial.state` は**ファイル側の現行値を採る**
+    (ver15 resolve D3)。進行状態の書き込みは `save_tutorial_state()` が
+    ファイルを読み直して `tutorial.state` だけ差し替える。
 
 ---
 

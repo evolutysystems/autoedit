@@ -3,7 +3,21 @@
 PySide6 で実装済みの 3 画面のデザイン・レイアウトを HTML/CSS へ置き換えたもの。
 デザインの確認・共有用の資料であり、アプリの実装からは参照されない。
 
-`index.html` をブラウザで開くと 3 画面へ移動できる。
+`index.html` をブラウザで開くと各ページへ移動できる。
+実装済みの 3 画面と、**まだ実装の無い設計案** (`tutorial_*.html` / ver15) が並ぶ。
+
+`pdf/` に各ページを PDF へ焼いたものを置いてある (ブラウザを開かずに見る / 共有用)。
+**HTML を直したら焼き直すこと。**作り方は次のとおり (Windows / ダークテーマのまま出る)。
+
+```
+msedge --headless=old --disable-gpu --no-pdf-header-footer ^
+       --print-to-pdf=docs\layout\pdf\main_window.pdf ^
+       file:///<リポジトリ>/docs/layout/main_window.html
+```
+
+印刷用の指定は `theme.css` の末尾 (`@media print`) にある。
+背景色を落とさせない (暗い下地に明るい文字のため)、用紙は A3 横 (Timeline の 1280px が 1 枚に収まる)、
+ページ移動の帯は隠す、の 3 点。
 各ページ右上の「ライト / ダーク切り替え」で `ui.theme_mode` の両モードを確認できる。
 
 ## ファイル構成
@@ -14,7 +28,9 @@ PySide6 で実装済みの 3 画面のデザイン・レイアウトを HTML/CSS
 | `theme.css` | 共通スタイル (トークン・部品規則) | `theme.py` の `DARK` / `LIGHT` / `SHAPE` / `TIMELINE` / `_QSS_TEMPLATE` |
 | `main_window.html` | メイン画面 (最初の実行画面) | `src/gui/main_window.py`, `src/gui/archive_tab.py`, `src/gui/project_resume_row.py` |
 | `timeline_editor.html` | Timeline 編集画面 | `src/gui/timeline/timeline_editor_dialog.py`, `preview_panel.py`, `timeline_view.py` |
-| `settings_window.html` | 設定画面 | `src/settings/settings_window.py` |
+| `settings_window.html` | 設定画面 (「チュートリアル」タブと一般タブのプロジェクト保存先 / 作業フォルダは **ver15 の設計案**) | `src/settings/settings_window.py` |
+| `tutorial_wizard.html` | **初回ウィザード (設計案・未実装)** — ようこそ / ログイン / 保存先 / 2 つの用途の 4 段 | `docs/request/ver15/resolve.md` §4.1 / §6 |
+| `tutorial_coach.html` | **コーチマーク (設計案・未実装)** — 本物の画面を暗転し、部品だけ穴を空けて吹き出しを添える | `docs/request/ver15/resolve.md` §4.2 / §5 |
 
 ## 値の出どころ
 
@@ -71,6 +87,8 @@ PySide6 で実装済みの 3 画面のデザイン・レイアウトを HTML/CSS
 | D&D 領域の高さ = タブページの 60% (下限 140px) | `ui.main_window.drop_zone_ratio / drop_zone_min_height_px` |
 | タブ右上コーナーの下余白 6px | `theme.TAB_CORNER_BOTTOM_MARGIN_PX` |
 | 設定ウィンドウ 300 x 760 | `settings_window.WINDOW_WIDTH / WINDOW_HEIGHT` |
+| チュートリアルのウィザード 720 x 520 | `setting.json tutorial.wizard.width_px / height_px` (ver15 設計案) |
+| コーチマークの暗転 0.55 / 穴の余白 8px / 角丸 10px / 吹き出し幅 360px | `setting.json tutorial.overlay.*` (ver15 設計案) |
 | 項目名ラベル 100px / 入力欄 160px | `settings_window.COLUMN_LABEL_WIDTH / INPUT_FIELD_MIN_WIDTH` |
 | カラー欄 104px / アウトラインカラー欄 140px | `COLOR_FIELD_MIN_WIDTH` / `OUTLINE_COLOR_FIELD_MIN_WIDTH` |
 | Qt レイアウトの既定余白 9px / 間隔 6px | `QVBoxLayout` の既定値 |

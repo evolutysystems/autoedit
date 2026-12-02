@@ -1,0 +1,355 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>初回ウィザード — Stretheus レイアウト</title>
+<link rel="stylesheet" href="theme.css">
+<style>
+/* ------------------------------------------------------------------
+   初回チュートリアルのウィザード (設計案 / docs/request/ver15/resolve.md §6)
+
+   まだ実装は無い。寸法は resolve.md §8 で決めた設定値から取っている。
+     setting.json tutorial.wizard.width_px / height_px = 720 x 520
+   ------------------------------------------------------------------ */
+
+.win--wizard { width: 720px; height: 520px; display: flex; flex-direction: column; }
+.win--wizard .win-body { flex: 1; min-height: 0; }
+
+/* 本文の面 (#glassPanel)。中身は上下に余白を持たせて読み物として置く */
+.wz-page {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 20px 22px;
+    overflow: auto;
+}
+.wz-page h2 { margin: 0; font-size: 17px; font-weight: 600; }
+.wz-page p { margin: 0; font-size: 12px; line-height: 1.9; color: var(--text-primary); }
+.wz-page p.note { color: var(--text-secondary); }
+
+/* 進み表示 (●○○○)。ウィザードの上段 */
+.wz-steps { display: flex; align-items: center; gap: 8px; padding: 2px 2px 0; }
+.wz-steps .dot {
+    width: 8px; height: 8px; border-radius: 50%;
+    background: var(--glass-bg-strong);
+    border: 1px solid var(--glass-border);
+}
+.wz-steps .dot.is-current { background: var(--accent); border-color: var(--accent); }
+.wz-steps .dot.is-done { background: var(--accent-pressed); border-color: var(--accent-pressed); }
+.wz-steps .label { margin-left: 6px; font-size: 11px; color: var(--text-secondary); }
+
+/* 下段のボタン行 (戻る / スキップ / 次へ) */
+.wz-foot { display: flex; align-items: center; gap: 6px; }
+.wz-foot .spacer { flex: 1; }
+
+/* ログインの段: 縦に積んだ大きめのボタン */
+.wz-login { display: flex; flex-direction: column; gap: 8px; max-width: 320px; }
+.wz-login .btn { min-height: 34px; }
+
+/* 保存先の段: 「項目名 + 入力欄 + 参照」の 2 列グリッド (設定画面と同じ組み) */
+.wz-paths { display: grid; grid-template-columns: 150px 1fr; gap: 8px 12px; align-items: center; }
+.wz-paths > .label { white-space: nowrap; }
+.wz-paths > .span2 { grid-column: 1 / -1; }
+
+/* 用途の段: 2 枚のカード */
+.wz-cards { display: flex; gap: 12px; }
+.wz-cards .card { flex: 1; display: flex; flex-direction: column; gap: 6px; padding: 14px; }
+.wz-cards .card h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.wz-cards .card .note { font-size: 11px; line-height: 1.8; }
+.wz-cards .card .flow { font-size: 11px; color: var(--text-secondary); line-height: 1.8; }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>初回ウィザード (チュートリアル / 設計案)</h1>
+  <p>
+    設計: <code>docs/request/ver15/resolve.md</code> §4.1 / §6。実装は未着手。<br>
+    置き場の予定: <code>src/gui/tutorial/wizard.py</code> の <code>TutorialWizard</code> (モーダル)。<br>
+    サイズは 720 x 520 (<code>setting.json</code> の <code>tutorial.wizard.width_px / height_px</code>)。
+    初回起動のときだけ自動で開き、どの段でも「スキップ」で終われる。
+  </p>
+  <div class="page-nav">
+    <a href="index.html">一覧へ戻る</a>
+    <a href="main_window.html">メイン</a>
+    <a href="timeline_editor.html">Timeline 編集</a>
+    <a href="settings_window.html">設定</a>
+    <a class="current" href="tutorial_wizard.html">チュートリアル (ウィザード)</a>
+    <a href="tutorial_coach.html">チュートリアル (コーチマーク)</a>
+    <button type="button" onclick="toggleTheme()">ライト / ダーク切り替え</button>
+  </div>
+</div>
+
+<div class="stage">
+
+  <!-- ============================================================
+       W1 ようこそ
+       ============================================================ -->
+  <div class="win win--wizard">
+    <div class="glow glow--a"></div>
+    <div class="glow glow--b"></div>
+
+    <div class="titlebar">
+      <span class="title">はじめてのチュートリアル</span>
+      <span class="caption-buttons"><span>&#8212;</span><span>&#9633;</span><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <div class="wz-steps">
+        <span class="dot is-current"></span><span class="dot"></span>
+        <span class="dot"></span><span class="dot"></span>
+        <span class="label">1 / 4</span>
+      </div>
+
+      <div class="panel wz-page">
+        <h2>Stretheus へようこそ</h2>
+        <p>
+          配信のアーカイブから、<strong>フルテロップ入りの切り抜き動画</strong>を作るアプリです。<br>
+          無音カット・文字起こし・テロップの焼き込み・前後の結合までを通しで行います。
+        </p>
+        <p>
+          これから 3 分ほどで、<strong>最初に決めておく設定</strong>と<strong>2 つの使い方</strong>を
+          ひとめぐりします。
+        </p>
+        <p class="note">
+          いつでも右下の「スキップ」で終われます。<br>
+          あとからやり直すときは、メイン画面右上の歯車 → <strong>設定 → チュートリアル</strong> から開けます。
+        </p>
+      </div>
+
+      <div class="wz-foot">
+        <button type="button" class="btn is-disabled">戻る</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn">スキップ</button>
+        <button type="button" class="btn btn--primary">次へ</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption">
+    <code>W1</code>。起動直後に <code>main_window._main()</code> から
+    <code>tutorial.start_if_first_run(settings, window)</code> で開く
+    (既存の <code>_offer_legacy_cleanup</code> と同じ「画面を出してから 1 度だけ尋ねる」位置)。<br>
+    「スキップ」は確認を 1 回出し、<code>tutorial.state.skipped = true</code> を書く。以降は自動で開かない。
+  </p>
+
+  <!-- ============================================================
+       W2 ログイン
+       ============================================================ -->
+  <div class="win win--wizard">
+    <div class="glow glow--a"></div>
+    <div class="glow glow--b"></div>
+
+    <div class="titlebar">
+      <span class="title">はじめてのチュートリアル</span>
+      <span class="caption-buttons"><span>&#8212;</span><span>&#9633;</span><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <div class="wz-steps">
+        <span class="dot is-done"></span><span class="dot is-current"></span>
+        <span class="dot"></span><span class="dot"></span>
+        <span class="label">2 / 4</span>
+      </div>
+
+      <div class="panel wz-page">
+        <h2>ログイン (しなくても使えます)</h2>
+        <p>
+          ログインすると、ポイントを<strong>端末をまたいで</strong>使えます。<br>
+          サブスクリプションに加入している場合も、ログインで反映されます。
+        </p>
+        <div class="wz-login">
+          <button type="button" class="btn btn--primary">Twitch でログイン</button>
+          <button type="button" class="btn">Google でログイン</button>
+          <button type="button" class="btn">あとで (ログインしない)</button>
+        </div>
+        <p class="note">
+          <strong>ログインしなくても編集と書き出しはできます。</strong>
+          そのあいだはこの端末ぶんのポイントを使います。<br>
+          残高が足りないときは透かし入りの出力になり、書き出す前に確認が出ます。<br>
+          あとからログインする場所: メイン画面右上、または設定 → アカウント。
+        </p>
+      </div>
+
+      <div class="wz-foot">
+        <button type="button" class="btn">戻る</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn">スキップ</button>
+        <button type="button" class="btn btn--primary">次へ</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption">
+    <code>W2</code>。ログインは既存の <code>points_indicator.LoginWorker(auth, provider=...)</code> を使い回す
+    (新しい認証経路は作らない)。待ちは <code>tutorial.wizard.login_timeout_sec</code> = 180 秒。<br>
+    「Google でログイン」は <code>billing.google_available()</code> が真のときだけ出す
+    (既存の <code>subscription_window</code> と同じ判定。応答が来るまでは隠す)。<br>
+    押している間のボタン文言は「ブラウザで許可してください…」(アカウントタブと同じ)。
+    成否にかかわらず<strong>次へ進める</strong> (要望「拒否も可能」)。
+  </p>
+
+  <!-- ============================================================
+       W3 保存先
+       ============================================================ -->
+  <div class="win win--wizard">
+    <div class="glow glow--a"></div>
+    <div class="glow glow--b"></div>
+
+    <div class="titlebar">
+      <span class="title">はじめてのチュートリアル</span>
+      <span class="caption-buttons"><span>&#8212;</span><span>&#9633;</span><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <div class="wz-steps">
+        <span class="dot is-done"></span><span class="dot is-done"></span>
+        <span class="dot is-current"></span><span class="dot"></span>
+        <span class="label">3 / 4</span>
+      </div>
+
+      <div class="panel wz-page">
+        <h2>保存先を決める</h2>
+        <div class="wz-paths">
+          <span class="label">プロジェクト保存先</span>
+          <div class="row">
+            <input class="field grow" type="text" value="C:/Users/you/Videos/Stretheus/projects">
+            <button type="button" class="btn">参照&#8230;</button>
+          </div>
+          <span class="note span2" style="font-size: 11px;">
+            編集の途中を保存する場所。ここに入れたものが「続きから」の一覧に出ます。
+          </span>
+
+          <span class="label">動画の出力先</span>
+          <div class="row">
+            <input class="field grow" type="text" value="C:/Users/you/Videos">
+            <button type="button" class="btn">参照&#8230;</button>
+          </div>
+          <span class="note span2" style="font-size: 11px;">
+            書き出した動画の置き場。インストールのときに選んだ場所が入っています。
+          </span>
+
+          <span class="label">一時保存先 (作業フォルダ)</span>
+          <div class="row">
+            <input class="field grow" type="text" placeholder="(空欄 = Windows の一時フォルダ)">
+            <button type="button" class="btn">参照&#8230;</button>
+          </div>
+          <span class="note span2" style="font-size: 11px;">
+            処理中の中間ファイルの置き場。素材 2〜3 本分の空きが要るため、
+            システムドライブが狭いときは別ドライブを指定できます。空欄のままでも進めます。
+          </span>
+
+          <span class="label"></span>
+          <span class="note" style="font-size: 11px;">空き容量: C: 残り 128.4 GB (必要 20 GB)</span>
+        </div>
+
+        <p class="note">
+          取得した配信 (VOD) は上のどれとも別で、
+          <strong>%LOCALAPPDATA%\Stretheus\archive_work</strong> に置かれます。
+          1 本 10〜25 GB になるため、不要になったら
+          「アーカイブ切り抜き用」タブの<strong>「取得データを削除」</strong>から回収してください。
+        </p>
+      </div>
+
+      <div class="wz-foot">
+        <button type="button" class="btn">戻る</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn">スキップ</button>
+        <button type="button" class="btn btn--primary">次へ</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption">
+    <code>W3</code>。書き込み先は順に
+    <code>timeline.project_dir</code> / <code>general.output_directory</code> /
+    <code>general.work_directory</code>
+    (設定画面の一般タブと<strong>同じキー</strong>。ウィザードだけが書ける隠し設定は作らない / resolve.md D1)。<br>
+    空欄のまま進めてもよく、そのときは従来の既定へ倒れる
+    (プロジェクトと動画は「入力動画と同じ場所」、一時ファイルは <code>%TEMP%</code>)。<br>
+    作れないパス (外したドライブなど) は赤字で案内するが、<strong>進行は止めない</strong>。
+    決めた値はこの段で <code>setting.json</code> へ保存する (閉じ忘れても残る)。
+  </p>
+
+  <!-- ============================================================
+       W4 2 つの用途
+       ============================================================ -->
+  <div class="win win--wizard">
+    <div class="glow glow--a"></div>
+    <div class="glow glow--b"></div>
+
+    <div class="titlebar">
+      <span class="title">はじめてのチュートリアル</span>
+      <span class="caption-buttons"><span>&#8212;</span><span>&#9633;</span><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <div class="wz-steps">
+        <span class="dot is-done"></span><span class="dot is-done"></span>
+        <span class="dot is-done"></span><span class="dot is-current"></span>
+        <span class="label">4 / 4</span>
+      </div>
+
+      <div class="panel wz-page">
+        <h2>2 つの使い方</h2>
+        <p>メイン画面のタブが、そのまま 2 つの使い方に対応しています。</p>
+        <div class="wz-cards">
+          <div class="panel-strong card">
+            <h3>クリップ用</h3>
+            <span class="note">
+              手元の動画 <strong>1 本</strong>を仕上げます。<br>
+              すでに切り抜いた動画や、録画した 1 本にテロップを付けたいときはこちら。
+            </span>
+            <span class="flow">
+              動画を落とす → 実行 → カット閾値の確認 →<br>
+              文字起こし → Timeline 編集 → 書き出し
+            </span>
+          </div>
+          <div class="panel-strong card">
+            <h3>アーカイブ切り抜き用</h3>
+            <span class="note">
+              <strong>長い配信</strong>から盛り上がった区間を探して切り抜きます。<br>
+              Twitch の自分の VOD をそのまま取り込めます。
+            </span>
+            <span class="flow">
+              VOD か動画を選ぶ → 採点開始 → 候補 (既定 10 本) →<br>
+              切り抜き編集 → クリップごと + まとめて 1 本
+            </span>
+          </div>
+        </div>
+        <p class="note">
+          つづいて、<strong>実際の画面の上</strong>で使い方を案内します (クリップ用 → アーカイブ用 → 設定画面)。
+        </p>
+      </div>
+
+      <div class="wz-foot">
+        <button type="button" class="btn">戻る</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn">スキップ</button>
+        <button type="button" class="btn btn--primary">はじめる</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption">
+    <code>W4</code>。「はじめる」でウィザードを閉じ、メイン画面へコーチマーク (C1 → C2 → C3) を出す
+    (<a href="tutorial_coach.html">チュートリアル (コーチマーク)</a>)。<br>
+    Timeline 編集画面と切り抜き編集画面の章 (C4 / C5) は<strong>予約</strong>され、
+    その画面が初めて開いたときに出る。
+  </p>
+
+</div>
+
+<script>
+// ライト / ダーク切り替え (theme_mode の確認用)
+function toggleTheme() {
+    var root = document.documentElement;
+    root.dataset.theme = (root.dataset.theme === 'dark') ? 'light' : 'dark';
+}
+</script>
+
+</body>
+</html>

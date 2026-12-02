@@ -31,6 +31,34 @@
 .role-colors .role-col > .note { font-size: 11px; }
 
 .font-preview { font-size: 16px; }
+
+/* ------------------------------------------------------------------
+   チュートリアルタブ (設計案 / docs/request/ver15/resolve.md §7)
+   章ごとの状態と「もう一度」。実装は未着手。
+   ------------------------------------------------------------------ */
+.tut-table { display: flex; flex-direction: column; gap: 4px; }
+.tut-table .tut-row {
+    display: grid;
+    grid-template-columns: 1fr 96px 86px;
+    gap: 8px;
+    align-items: center;
+    padding: 6px 8px;
+    border-radius: var(--radius-control);
+    background: var(--glass-bg);
+    border: var(--border-width) solid var(--glass-border);
+}
+.tut-table .tut-row.is-head {
+    background: transparent;
+    border-color: transparent;
+    padding-bottom: 0;
+    color: var(--text-secondary);
+    font-size: 11px;
+}
+.tut-table .tut-row .name { font-size: 12px; }
+.tut-table .tut-row .name .note { font-size: 11px; }
+.tut-table .tut-row .state { font-size: 11px; color: var(--text-secondary); }
+.tut-table .tut-row .state.is-done { color: var(--accent); }
+.tut-table .tut-row .btn { padding: 4px 10px; }
 </style>
 </head>
 <body>
@@ -40,13 +68,20 @@
   <p>
     実装元: <code>src/settings/settings_window.py</code> の <code>SettingsWindow</code>。<br>
     ウィンドウタイトルは <code>切り抜き自動編集 設定</code>、サイズは <code>WINDOW_WIDTH x WINDOW_HEIGHT</code> = 300 x 760。
-    タブは「一般 / 字幕 / 縦動画 / アーカイブ」の 4 つで、保存ボタンだけが全タブ共通でタブの外 (右下) に置かれる。
+    タブは「一般 / 字幕 / 縦動画 / アーカイブ」の 4 つで、保存ボタンだけが全タブ共通でタブの外 (右下) に置かれる。<br>
+    <strong>追記 (ver15 / 設計案・未実装)</strong>: 「チュートリアル」タブと、一般タブの
+    「プロジェクト保存先」「作業フォルダ」を加えてある
+    (<code>docs/request/ver15/resolve.md</code> §7 / D1)。<br>
+    なお「アカウント」(ver5) と「ぼかし」(ver5・条件表示) のタブは、このページにまだ収録していない
+    (<code>docs/layout/README.md</code> の版ずれ表)。
   </p>
   <div class="page-nav">
     <a href="index.html">一覧へ戻る</a>
     <a href="main_window.html">メイン</a>
     <a href="timeline_editor.html">Timeline 編集</a>
     <a class="current" href="settings_window.html">設定</a>
+    <a href="tutorial_wizard.html">チュートリアル (ウィザード)</a>
+    <a href="tutorial_coach.html">チュートリアル (コーチマーク)</a>
     <button type="button" onclick="toggleTheme()">ライト / ダーク切り替え</button>
   </div>
 </div>
@@ -69,6 +104,8 @@
           <button type="button" class="tab" data-tab="subtitle">字幕</button>
           <button type="button" class="tab" data-tab="vertical">縦動画</button>
           <button type="button" class="tab" data-tab="archive">アーカイブ</button>
+          <!-- ver15 (設計案): チュートリアル。実装では「アカウント」の次に置く -->
+          <button type="button" class="tab" data-tab="tutorial">チュートリアル</button>
         </div>
 
         <div class="tabpane first-selected" id="pane">
@@ -101,6 +138,20 @@
               <span class="label">出力ディレクトリ</span>
               <div class="row">
                 <input class="field grow settings-field" type="text" placeholder="(空欄なら入力動画と同じ場所)">
+                <button type="button" class="btn">参照&#8230;</button>
+              </div>
+
+              <!-- ver15 D1 (設計案): timeline.project_dir。キーはあったが欄が無かった -->
+              <span class="label">プロジェクト保存先</span>
+              <div class="row">
+                <input class="field grow settings-field" type="text" placeholder="(空欄なら出力ディレクトリ)">
+                <button type="button" class="btn">参照&#8230;</button>
+              </div>
+
+              <!-- general.work_directory (error/fromUser resolve §6-5)。このページに未収録だった -->
+              <span class="label">作業フォルダ</span>
+              <div class="row">
+                <input class="field grow settings-field" type="text" placeholder="(空欄なら Windows の一時フォルダ)">
                 <button type="button" class="btn">参照&#8230;</button>
               </div>
 
@@ -382,6 +433,90 @@
             </div>
           </div>
 
+          <!-- ======================================================
+               チュートリアルタブ (設計案 / ver15 resolve.md §7)
+               実装予定: src/gui/tutorial/settings_tab.py
+               ====================================================== -->
+          <div class="tabpage" data-page="tutorial">
+            <div class="col">
+              <p class="section-title">チュートリアル</p>
+              <span class="note" style="line-height: 1.8;">
+                章ごとに、<strong>実際の画面の上</strong>で使い方を案内します。<br>
+                「もう一度」を押すと、その画面を次に開いたときに案内が出ます。
+              </span>
+
+              <span class="check is-checked"><span class="box"></span>はじめて使うときに自動で表示する</span>
+
+              <div class="tut-table">
+                <div class="tut-row is-head">
+                  <span>章</span><span>状態</span><span></span>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    最初の設定 (ログイン・保存先・2 つの用途)<br>
+                    <span class="note">ウィザード</span>
+                  </span>
+                  <span class="state is-done">完了</span>
+                  <button type="button" class="btn">開く</button>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    クリップ用の使い方<br>
+                    <span class="note">メイン画面 / クリップ用タブ</span>
+                  </span>
+                  <span class="state is-done">完了</span>
+                  <button type="button" class="btn">もう一度</button>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    アーカイブ切り抜き用の使い方<br>
+                    <span class="note">メイン画面 / アーカイブ切り抜き用タブ</span>
+                  </span>
+                  <span class="state is-done">完了</span>
+                  <button type="button" class="btn">もう一度</button>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    設定画面 (文字色の一括変更・フォントの追加)<br>
+                    <span class="note">設定画面</span>
+                  </span>
+                  <span class="state">未</span>
+                  <button type="button" class="btn">もう一度</button>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    Timeline 画面の使い方<br>
+                    <span class="note">Timeline 編集画面 — 次に開いたときに出ます</span>
+                  </span>
+                  <span class="state">予約中</span>
+                  <button type="button" class="btn">取り消す</button>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    切り抜き編集画面 (セクション追加・縦動画プロジェクト)<br>
+                    <span class="note">切り抜き編集画面 — 次に開いたときに出ます</span>
+                  </span>
+                  <span class="state">予約中</span>
+                  <button type="button" class="btn">取り消す</button>
+                </div>
+              </div>
+
+              <div class="row" style="padding-top: 6px;">
+                <button type="button" class="btn">最初からやり直す</button>
+                <div class="spacer"></div>
+              </div>
+              <span class="note" style="font-size: 11px;">
+                やり直すと、次の起動で最初のウィザードから出ます。
+              </span>
+            </div>
+          </div>
+
         </div>
       </div>
 
@@ -400,6 +535,20 @@
       <li>役割別カラー (テロップ / アウトライン) だけは横 1 行へ 3 列並べ、各列を「役割名 + 入力欄 + 色見本」の縦積みにする (resolve4 S2 / S3)。</li>
       <li>アーカイブタブのみ見出し (<code>#sectionTitle</code>) と注記をグリッドの外へ置き、節の順序を保っている。</li>
       <li>先頭タブ (一般) 選択中だけペイン左上の角丸が外れる (<code>theme.bind_tab_pane_corner</code>)。</li>
+      <li>
+        チュートリアルタブ (ver15 / 設計案) だけはグリッドを使わず、章 1 行ずつのカードを縦に積む。
+        「状態」は <strong>完了 / 未 / 予約中</strong> の 3 つで、
+        <code>setting.json</code> の <code>tutorial.state.done_chapters</code> /
+        <code>pending_chapters</code> から決める。
+        チェックは <code>tutorial.auto_start</code>、「最初からやり直す」は
+        <code>state.reset()</code> (確認を 1 回出す)。
+      </li>
+      <li>
+        チュートリアルの進行状態は、画面の「保存」を押さなくても<strong>その場で書く</strong>。
+        設定画面を開いたままチュートリアルが進んでも消えないよう、
+        <code>save_settings</code> の出口で <code>tutorial</code> 節はファイル側の値を採る
+        (ver15 resolve.md D3)。
+      </li>
     </ul>
   </div>
 

@@ -68,6 +68,7 @@ from .preview_items import native_scale
 from .preview_panel import PreviewPanel
 from .timeline_controller import TimelineController
 from .timeline_view import TimelinePanel, format_time_precise
+from ..tutorial import registry as tutorial_registry
 
 _logger = get_logger(__name__)
 
@@ -325,6 +326,27 @@ class TimelineEditorDialog(QDialog):
         root.addLayout(button_row)
 
         self._update_history_buttons()
+
+        # チュートリアルが指し示す部品を名前で登録する (ver15 resolve §3.1 / S2)。
+        # 登録するだけで見た目も挙動も変わらない。章 (C4) は予約で出すため、
+        # この画面が初めて開いたときに overlay がこの表を引く。
+        tutorial_registry.register_targets({
+            "timeline.window": self,
+            "timeline.preview": self.preview,
+            "timeline.inspector": self.inspector,
+            "timeline.panel": self.timeline_panel,
+            "timeline.view": self.timeline_panel.view,
+            "timeline.track_header": self.timeline_panel.header,
+            "timeline.ruler": self.timeline_panel.ruler,
+            "timeline.zoom_out_button": self.timeline_panel.zoom_out_button,
+            "timeline.zoom_in_button": self.timeline_panel.zoom_in_button,
+            "timeline.zoom_fit_button": self.timeline_panel.zoom_fit_button,
+            "timeline.hint_label": self.timeline_panel.hint_label,
+            "timeline.help_button": self.help_button,
+            "timeline.undo_button": self.undo_button,
+            "timeline.save_button": self.save_button,
+            "timeline.decide_button": self.decide_button,
+        })
 
     # ------------------------------------------------------------------
     # 派生画面向けのフック (resolve5 §5.5)

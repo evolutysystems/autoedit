@@ -50,6 +50,7 @@ from .archive_result_window import ArchiveResultBridge
 from .points_indicator import WatermarkConfirmBridge
 from .project_library_dialog import ProjectLibraryDialog
 from .project_resume_row import ProjectResumeRow
+from .tutorial import registry as tutorial_registry
 from .timeline.missing_media_dialog import MediaRelinkBridge
 
 _logger = get_logger(__name__)
@@ -670,6 +671,24 @@ class ArchiveTabWidget(QWidget):
         self._spinner_timer = QTimer(self)
         self._spinner_timer.setInterval(_SPINNER_INTERVAL_MS)
         self._spinner_timer.timeout.connect(self._tick_spinner)
+
+        # チュートリアルが指し示す部品を名前で登録する (ver15 resolve §3.1 / S2)。
+        # 登録するだけで見た目も挙動も変わらない。
+        # 無効時 (_build_disabled_ui) は何も登録しないため、章はまるごと飛ばされる。
+        tutorial_registry.register_targets({
+            "archive.mode_combo": self.mode_combo,
+            "archive.input_edit": self.input_edit,
+            "archive.browse_button": self.browse_button,
+            "archive.chat_browse_button": self.chat_browse_button,
+            "archive.login_button": self.login_button,
+            "archive.vod_combo": self.vod_combo,
+            "archive.silence_cut_check": self.silence_cut_check,
+            "archive.analyze_button": self.analyze_button,
+            "archive.resume_row": self.resume_row,
+            "archive.clear_sources_button": self.clear_sources_button,
+            "archive.progress_bar": self.progress_bar,
+            "archive.status_label": self.status_label,
+        })
 
         # 初期モード反映 (既定はローカル)
         self._on_mode_changed()

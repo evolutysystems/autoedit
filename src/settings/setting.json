@@ -874,5 +874,45 @@
             "drop_zone_min_height_px": 140,
             "show_file_row": false
         }
+    },
+    "tutorial": {
+        "enabled": true,
+        "auto_start": true,
+        "version": 1,
+        "manual_url": "",
+        "state": {
+            "wizard_done": false,
+            "skipped": false,
+            "done_chapters": [],
+            "pending_chapters": [],
+            "seen_version": 0
+        },
+        "chapters": {
+            "clip": true,
+            "archive": true,
+            "settings": true,
+            "timeline": true,
+            "archive_timeline": true
+        },
+        "overlay": {
+            "dim_opacity": 0.55,
+            "hole_padding_px": 8,
+            "hole_radius_px": 10,
+            "bubble_width_px": 360,
+            "bubble_margin_px": 16,
+            "follow_interval_ms": 200,
+            "advance_keys": [
+                "Return",
+                "Enter",
+                "Right"
+            ],
+            "skip_key": "Escape"
+        },
+        "wizard": {
+            "width_px": 720,
+            "height_px": 520,
+            "login_timeout_sec": 180,
+            "suggest_project_subdir": "Stretheus/projects"
+        }
     }
 }

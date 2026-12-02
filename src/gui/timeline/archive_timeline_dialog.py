@@ -45,6 +45,7 @@ from ..score_graph_widget import ScoreGraphWidget
 from ..subtitle_editor_dialog import run_resolve_export
 from .section_add_dialog import SectionAddDialog, format_hms
 from .timeline_editor_dialog import TimelineEditorDialog
+from ..tutorial import registry as tutorial_registry
 
 _logger = get_logger(__name__)
 
@@ -140,6 +141,12 @@ class ArchiveTimelineDialog(TimelineEditorDialog):
             _DOCK_AREAS.get(str(ui_cfg["archive_graph_dock_area"]), Qt.TopDockWidgetArea),
             self.graph_dock)
         self.graph_dock.setMinimumHeight(int(ui_cfg["archive_graph_dock_height_px"]))
+        # 採点グラフはクリップバーより後に作るため、ここで登録する
+        # (ver15 resolve §3.1 / S2)
+        tutorial_registry.register_targets({
+            "archive_timeline.score_graph": self.graph,
+            "archive_timeline.graph_dock": self.graph_dock,
+        })
 
         self._dock_host = host
         # 配置の復元は**画面が出てから**行う (showEvent / 2026-10-23 の報告)。
@@ -365,6 +372,19 @@ class ArchiveTimelineDialog(TimelineEditorDialog):
         self.graph_toggle.setChecked(True)
         self.graph_toggle.setAutoDefault(False)
         layout.addWidget(self.graph_toggle)
+
+        # チュートリアルが指し示す部品を名前で登録する (ver15 resolve §3.1 / S2)。
+        # 切り抜き編集画面の固有機能 (章 C5) が指す先。登録するだけで挙動は変わらない。
+        # 「セクション追加...」は出ない経路があるため、無いときは登録されない
+        # (= その段は飛ばされる)。
+        tutorial_registry.register_targets({
+            "archive_timeline.window": self,
+            "archive_timeline.clip_combo": self.clip_combo,
+            "archive_timeline.section_button": self.add_section_button,
+            "archive_timeline.use_check": self.use_check,
+            "archive_timeline.theme_edit": self.theme_edit,
+            "archive_timeline.graph_toggle": self.graph_toggle,
+        })
         return bar
 
     # 画面が見せるセクション一覧 (ver3 resolve13 §3-6)

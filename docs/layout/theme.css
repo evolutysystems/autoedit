@@ -521,3 +521,39 @@ body {
     align-items: center;
     justify-content: center;
 }
+
+/* ------------------------------------------------------------------
+   印刷 / PDF 書き出し (docs/layout/pdf/*.pdf の生成に使う)
+
+   画面は暗い下地に明るい文字で成り立っているため、ブラウザの既定
+   (背景色を落として印刷する) では文字が白地に白で消えてしまう。
+   背景を必ず出すよう指定し、紙では使えないテーマ切り替えの帯を隠す。
+
+   生成例 (Windows):
+     msedge --headless=old --disable-gpu --no-pdf-header-footer ^
+            --print-to-pdf=docs/layout/pdf/main_window.pdf ^
+            file:///<リポジトリ>/docs/layout/main_window.html
+   ------------------------------------------------------------------ */
+
+@media print {
+    /* 背景・境界線を落とさずに出す (ガラスの見立てが背景色でできているため) */
+    *, *::before, *::after {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    @page {
+        size: A3 landscape;   /* Timeline 編集画面 (1280px) が 1 枚に収まる幅 */
+        margin: 10mm;
+    }
+
+    html, body { background: #2A2A2E; }
+    body { padding: 0; }
+
+    /* 紙の上では押せない操作 (ページ移動・ライト/ダーク切り替え) は隠す */
+    .page-nav { display: none; }
+
+    /* 窓は途中で切らない (切れると配置が読めなくなる) */
+    .win { break-inside: avoid; box-shadow: none; }
+    .caption { break-before: avoid; }
+}
