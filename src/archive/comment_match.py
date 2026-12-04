@@ -169,7 +169,12 @@ def find_read_aloud(items, comments, origin_sec=0.0, cfg=None, to_vod=None):
         key = compare_key((item or {}).get("text"))
         if len(key) < min_chars:
             continue
-        said = float(to_vod(float((item or {}).get("start", 0.0) or 0.0)))
+        # to_vod は写せない時刻 (カットで消えた所) では None を返す。
+        # 窓で縛れないため、その 1 本は突き合わせない (20261203 R4)。
+        said = to_vod(float((item or {}).get("start", 0.0) or 0.0))
+        if said is None:
+            continue
+        said = float(said)
         for comment, chat_key in chat:
             offset = float(comment.get("offset_sec", 0.0) or 0.0)
             # チャットは読み上げより**前**に流れる。時刻どおりに並べると

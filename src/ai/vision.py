@@ -181,6 +181,9 @@ def _remove(path):
 # (archive/cut_origin.py が解いているのと同じ「要求位置と実際の位置は違う」問題)。
 
 _SCAN_NAME = "ai_scan%05d.jpg"
+# 映像イベント用 (区間ごとに連番を分ける / ver15 resolve1 §6.3.2)
+_EVENT_PREFIX = "ai_event{index:02d}_"
+_EVENT_NAME = "ai_event{index:02d}_%05d.jpg"
 
 # showinfo が stderr へ出す 1 枚ぶんの行から pts_time を拾う
 _RE_SHOWINFO_PTS = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
@@ -242,6 +245,113 @@ def frames_every(input_path, workdir, settings, interval_sec=0.0, max_frames=Non
         frames = _thin_out(frames, limit)
     _logger.info("スイープ用のフレーム: %d 枚 (間隔 %.0fs / 長辺 %dpx)",
                  len(frames), interval, edge)
+
+    return frames
+
+
+# 指定した区間だけからフレームを抜く (ver15 resolve1 §6.3.2 / アンカー方式)
+#
+# 全長を 2 秒間隔で抜くと 1 本で 3,000 枚を超え、呼び出しも費用も合わない。
+# **音のリアクション (D1) の周りだけ**密に見るため、区間を指定して抜く入口を分ける。
+#
+# ranges       : [(start, end), ...] (元 VOD の秒)
+# interval_sec : 抜く間隔 (秒)
+# edge_px      : 長辺の画素数
+# max_frames   : 枚数の上限 (0 で無制限)
+# fast_decode  : True ならキーフレームだけデコードする (Twitch の VOD は約 2 秒間隔)
+# run          : run(command) -> (returncode, stderr) の差し替え口 (テスト用)
+#
+# 区間ごとに 1 回 ffmpeg を回す。入力シーク (-ss/-to) で**その区間だけ**デコードする
+# ため、全長を読む必要がない。時刻は -copyts で元の値を保つ
+# (時刻がずれると保護区間ごとずれるため、連番からの逆算はしない / resolve2.md §7.2)。
+# 1 枚も抜けなくても例外にしない (空を返す)。
+def frames_in_ranges(input_path, workdir, settings, ranges, interval_sec=2.0,
+                     edge_px=512, max_frames=0, fast_decode=True, run=None):
+    if not ranges:
+        return []
+    if not input_path or not os.path.exists(input_path):
+        _logger.info("元動画が無いためフレームを抜けません: %s", input_path)
+
+        return []
+    interval = float(interval_sec or 0.0)
+    if interval <= 0:
+        return []
+    edge = max(int(edge_px or 512), 16)
+    os.makedirs(workdir, exist_ok=True)
+    runner = run if run is not None else _run_capture
+
+    frames = []
+    for index, (start, end) in enumerate(ranges):
+        if max_frames and len(frames) >= max_frames:
+            break
+        span_start = max(float(start), 0.0)
+        span_end = float(end)
+        if span_end <= span_start:
+            continue
+        pattern = os.path.join(workdir, _EVENT_NAME.format(index=index))
+        command = _range_command(input_path, pattern, settings, span_start, span_end,
+                                 interval, edge, fast_decode)
+        try:
+            code, stderr = runner(command)
+        except Exception as e:  # noqa: BLE001 (抜けなければその区間を飛ばすだけ)
+            _logger.warning("フレームの抽出に失敗しました (%.1f-%.1fs): %s",
+                            span_start, span_end, e)
+            continue
+        if code != 0:
+            _logger.warning("フレームの抽出に失敗しました (%.1f-%.1fs / code=%s)",
+                            span_start, span_end, code)
+            continue
+        frames.extend(_collect_range_frames(workdir, stderr, index, span_start))
+    if max_frames and len(frames) > max_frames:
+        for frame in frames[max_frames:]:
+            _remove(frame.path)
+        frames = frames[:max_frames]
+    frames.sort(key=lambda f: f.at_sec)
+    _logger.info("映像イベント用のフレーム: %d 枚 (%d 区間 / 間隔 %.1fs / 長辺 %dpx)",
+                 len(frames), len(ranges), interval, edge)
+
+    return frames
+
+
+# 区間 1 つぶんのコマンド。入力シーク (-ss/-to) でその区間だけデコードする。
+# -copyts を付けて showinfo の pts_time が元 VOD の秒のままになるようにする。
+def _range_command(input_path, pattern, settings, start, end, interval, edge,
+                   fast_decode):
+    ffmpeg_cfg = (settings or {}).get("ffmpeg", {})
+    exe = ffmpeg_runner.get_ffmpeg_exe(ffmpeg_cfg)
+    chain = (r"select='isnan(prev_selected_t)+gte(t-prev_selected_t\,{interval})'"
+             ",scale='if(gt(iw,ih),{edge},-2)':'if(gt(iw,ih),-2,{edge})',showinfo"
+             .format(interval=_ff_number(interval), edge=int(edge)))
+    command = [exe, "-y", "-copyts"]
+    if fast_decode:
+        command += ["-skip_frame", "nokey"]
+    command += ["-ss", _ff_number(start), "-to", _ff_number(end),
+                "-i", input_path, "-vf", chain, "-vsync", "0", "-q:v", "5",
+                "-an", "-sn", pattern]
+
+    return command
+
+
+# 区間 1 つぶんの書き出しを showinfo の pts_time と突き合わせる。
+# 時刻が読めなかった絵は**捨てる** (間違った時刻を付けない / resolve2.md §7.2)。
+def _collect_range_frames(workdir, stderr, index, fallback_start):
+    times = [float(m) for m in _RE_SHOWINFO_PTS.findall(str(stderr or ""))]
+    prefix = _EVENT_PREFIX.format(index=index)
+    names = sorted(name for name in os.listdir(workdir)
+                   if name.startswith(prefix) and name.endswith(".jpg"))
+    frames = []
+    for position, name in enumerate(names):
+        path = os.path.join(workdir, name)
+        if position >= len(times):
+            _logger.warning("フレーム %s の時刻を読めませんでした (捨てます)", name)
+            _remove(path)
+            continue
+        at = times[position]
+        # -copyts を付けても、まれに 0 起点で出る環境がある。区間の手前に落ちた
+        # 時刻は区間の先頭からの相対として読み直す (時刻不明にはしない)。
+        if at + 1.0 < fallback_start:
+            at = fallback_start + at
+        frames.append(ScanFrame(at, path))
 
     return frames
 

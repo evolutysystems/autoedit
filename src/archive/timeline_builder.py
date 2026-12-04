@@ -72,8 +72,11 @@ ORIGIN_ARCHIVE_INDEX = "archive_clip_index"
 #                 ために要る。ローカルファイル経路など取得元が無い場合は None。
 # vod_analysis  : VOD 全体で測った音量 (clip_writer.analyze_vod の戻り値 / §4.4)。
 #                 セクション追加で同じ基準を使い回すために残す。
+# category: カテゴリーの控え (archive/category.to_project の結果 / ver15 resolve1 §3.3)。
+#           source.archive.category へ残し、再編集でも同じ規則を使えるようにする。
 def build_archive_timeline(prepared, clip_settings, source_path="", curve=None,
-                           vod_source=None, vod_analysis=None):
+                           vod_source=None, vod_analysis=None, category=None,
+                           request=None):
     cfg = timeline_config(clip_settings)
     ffmpeg_cfg = (clip_settings or {}).get("ffmpeg", {})
     profile = next((p.get("profile") for p in prepared if p.get("profile")), None)
@@ -153,6 +156,10 @@ def build_archive_timeline(prepared, clip_settings, source_path="", curve=None,
             # (ver3 resolve16 §5.8。表示には使わず、保存して残すだけ)
             "marker": bool(entry.get("marker")),
             "marker_labels": [str(label) for label in (entry.get("marker_labels") or [])],
+            # カテゴリーの保護区間を含むセクションか / その種類
+            # (ver15 resolve1 §7.5)。編集画面の見出しの印と保存に使う。
+            "keep": bool(entry.get("keep")),
+            "keep_labels": [str(label) for label in (entry.get("keep_labels") or [])],
         })
         media_meta.append({
             "media_id": media.id,
@@ -174,6 +181,11 @@ def build_archive_timeline(prepared, clip_settings, source_path="", curve=None,
             # 採点グラフを再現するための窓スコア列 (ver3 resolve9 §3-2)
             "curve": _trim_curve(curve),
             **_source_extras(vod_source, vod_analysis),
+            **({"category": _trim_category(category)}
+               if _trim_category(category) else {}),
+            # 利用者が実行前に入力した指示 (ver16 resolve1 §7.1)
+            **({"user_request": _trim_request(request)}
+               if _trim_request(request) else {}),
         },
     }
     # テロップトラックを最初から並べる (ver9 resolve13 §3.3)。クリップ用と同じ扱い。
@@ -216,6 +228,59 @@ def _source_extras(vod_source, vod_analysis):
     return extras
 
 
+# カテゴリーの控えを保存用へ整える (ver15 resolve1 §3.3)
+# 空の控えはキーごと作らない (既存プロジェクトとの差分を増やさない)。
+# 利用者が実行前に入力した指示をプロジェクトへ控える (ver16 resolve1 §7.1)。
+#
+# 原文と、当てた設定の鍵だけを残す。開き直したときに
+# 「この編集がどの指示で作られたか」が分かるようにするためで、再実行には使わない。
+def _trim_request(request):
+    if request is None:
+        return {}
+    text = str(getattr(request, "text", "") or "")
+    if not text:
+        return {}
+    trimmed = {"text": text}
+    rules = [str(rule) for rule in (getattr(request, "rules", None) or [])]
+    if rules:
+        trimmed["rules"] = rules
+    keep = getattr(request, "keep", None)
+    if isinstance(keep, dict) and keep.get("action"):
+        trimmed["keep"] = {"action": str(keep.get("action", "")),
+                           "kinds": [str(k) for k in (keep.get("kinds") or [])]}
+    try:
+        changes = request.applied_settings()
+    except AttributeError:
+        changes = []
+    if changes:
+        trimmed["settings"] = [
+            {"key": str(change.key), "value": change.value} for change in changes]
+        trimmed["persisted"] = bool(getattr(request, "persist", False))
+
+    return trimmed
+
+
+def _trim_category(category):
+    if not isinstance(category, dict) or not category:
+        return {}
+    trimmed = {
+        "game": str(category.get("game", "") or ""),
+        "game_id": str(category.get("game_id", "") or ""),
+        "genre": str(category.get("genre", "") or ""),
+        "decided_by": str(category.get("decided_by", "") or ""),
+    }
+    spans = category.get("spans")
+    if isinstance(spans, list) and spans:
+        trimmed["spans"] = [
+            {"start": float(s.get("start", 0.0) or 0.0),
+             "end": float(s.get("end", 0.0) or 0.0),
+             "genre": str(s.get("genre", "") or ""),
+             "game": str(s.get("game", "") or "")}
+            for s in spans if isinstance(s, dict)]
+
+    return trimmed if trimmed["game"] or trimmed.get("spans") else {}
+
+
 # 取得元の控えを保存用へ整える (保存に要る欄だけを写す)
 def _trim_vod_source(vod_source):
     if not isinstance(vod_source, dict):
@@ -228,6 +293,12 @@ def _trim_vod_source(vod_source):
         "video_id": video_id,
         "quality": str(vod_source.get("quality", "") or ""),
     }
+    # 配信タイトル・カテゴリー (ver15 resolve1 §3.3)。
+    # 値があるときだけ書く (取れなかった VOD の控えへ空文字を増やさない)。
+    for key in ("title", "game", "game_id"):
+        value = str(vod_source.get(key, "") or "")
+        if value:
+            trimmed[key] = value
     duration = float(vod_source.get("vod_duration_sec", 0.0) or 0.0)
     if duration > 0:
         trimmed["vod_duration_sec"] = duration

@@ -100,7 +100,13 @@ def _parse_silence_log(stderr_text):
 #   (docs/error/20261124/resolve.md §4 R1)。既定のままだと
 #   0.01〜min_clip_sec 秒の区間がクリップとして作られ、
 #   project_io.validate が必ず消す形になる。
-def build_keep_segments(silence_ranges, total_duration, min_segment_sec=_MIN_KEEP_SEC):
+#
+# protect: 「無音でも必ず残す」区間 [(start, end), ...] (入力動画の相対秒 /
+#   ver15 resolve1 §7.2)。無音判定の結果と**和集合**を取る。
+#   空なら従来と完全に同一の結果になる。min_segment_sec の下限は protect 由来の
+#   区間へ掛けない (カテゴリー規則が明示した区間を長さで落としてはならない)。
+def build_keep_segments(silence_ranges, total_duration, min_segment_sec=_MIN_KEEP_SEC,
+                        protect=()):
     limit = float(min_segment_sec or _MIN_KEEP_SEC)
     keep = []
     cursor = 0.0
@@ -110,7 +116,40 @@ def build_keep_segments(silence_ranges, total_duration, min_segment_sec=_MIN_KEE
         cursor = max(cursor, s_end)
     if cursor < total_duration:
         keep.append((cursor, total_duration))
-    return [seg for seg in keep if (seg[1] - seg[0]) > limit]
+    kept = [seg for seg in keep if (seg[1] - seg[0]) > limit]
+    if not protect:
+        return kept                 # 従来の経路はここで返る (挙動は変わらない)
+
+    return union_ranges(kept + clamp_ranges(protect, total_duration))
+
+
+# 区間の和集合を取る (重なり・隣接を 1 つへ潰す / ver15 resolve1 §7.2)
+# 保護区間を混ぜても区間数は増えない (長くなる / 減ることはある)。
+def union_ranges(ranges):
+    ordered = sorted((float(s), float(e)) for s, e in ranges or []
+                     if float(e) > float(s))
+    merged = []
+    for start, end in ordered:
+        if merged and start <= merged[-1][1]:
+            if end > merged[-1][1]:
+                merged[-1] = (merged[-1][0], end)
+            continue
+        merged.append((start, end))
+
+    return merged
+
+
+# 保護区間を [0, total_duration] へ収める (素材の外を指す指定を丸める)
+def clamp_ranges(ranges, total_duration):
+    limit = float(total_duration or 0.0)
+    out = []
+    for start, end in ranges or []:
+        lo = max(float(start), 0.0)
+        hi = min(float(end), limit) if limit > 0 else float(end)
+        if hi - lo > _MIN_KEEP_SEC:
+            out.append((lo, hi))
+
+    return out
 
 
 # Timeline のクリップ下限 (timeline.min_clip_sec) を設定から取り出す。
@@ -494,9 +533,15 @@ def run(context):
     )
     _logger.info("検出された無音区間: %d 件", len(silence_ranges))
 
-    keep_segments = build_keep_segments(silence_ranges, total_duration)
+    # 保護区間 (カテゴリー規則 / ver15 resolve1 §7.2)。
+    # context が持っていなければ () = 従来どおり。
+    protect = _protect_of(context, total_duration)
+    keep_segments = build_keep_segments(silence_ranges, total_duration, protect=protect)
     if not keep_segments:
         raise InputError(tr("有音区間が抽出できませんでした"))
+    if protect:
+        _logger.info("保護区間 %d 件を無音カットの対象外にしました (残す区間 %d 件)",
+                     len(protect), len(keep_segments))
 
     # 算出した編集点 (元入力相対) を context へ保持する (Resolve 出力用 / resolve20 §5.3)。
     # カット処理そのものには影響しない追加のみの保持。context 実装差に備えて存在確認する。
@@ -561,11 +606,24 @@ def detect_edit_points(context):
     else:
         silence_ranges = detect_silence(
             input_path, noise_threshold_db, min_silence_duration_sec, ffmpeg_cfg)
+        # 保護区間 (カテゴリー規則 / ver15 resolve1 §7.2)。
+        # 無音判定と和集合を取るため、この中の無音は切られない。
+        protect = _protect_of(context, total_duration)
         keep_segments = build_keep_segments(
-            silence_ranges, total_duration, min_segment_sec=min_keep_sec)
+            silence_ranges, total_duration, min_segment_sec=min_keep_sec,
+            protect=protect)
         # 下限で落ちた件数 (案内用)。0.01 秒での採用数との差で数える。
+        # 保護区間は和集合で区間を伸ばすため、この数え方からは外す
+        # (保護の有無で「下限未満で落とした件数」の意味が変わらないようにする)。
         dropped = (len(build_keep_segments(silence_ranges, total_duration))
-                   - len(keep_segments))
+                   - len(build_keep_segments(silence_ranges, total_duration,
+                                             min_segment_sec=min_keep_sec)))
+        if protect:
+            kept_silence = _protected_silence_sec(silence_ranges, protect)
+            _logger.info(
+                "保護区間 %d 件を無音カットの対象外にしました "
+                "(保護で残した無音 %.1fs / 残す区間 %d 件)",
+                len(protect), kept_silence, len(keep_segments))
         if not keep_segments:
             # 有音区間 0 件でも中断しない。Timeline 上で手編集して救済できるため (§10)
             _logger.warning("有音区間が抽出できなかったため全長 1 区間として続行します")
@@ -592,6 +650,37 @@ def detect_edit_points(context):
         "source_duration_sec": total_duration,
     }
     return keep_segments, meta
+
+
+# context から保護区間を読む (ver15 resolve1 §7.2)
+#
+# set_keep_segments と同じ作法で、**実装差に備えて存在確認してから読む**。
+# 持っていない context (従来の呼び出し・テストの足場) では () を返し、
+# 無音カットの挙動は一切変わらない。
+def _protect_of(context, total_duration):
+    ranges = getattr(context, "protect_ranges", None)
+    if callable(ranges):            # 将来メソッドで持たせても壊れないようにする
+        try:
+            ranges = ranges()
+        except Exception:           # noqa: BLE001 (保護の読み出しで本処理を止めない)
+            return ()
+    if not ranges:
+        return ()
+
+    return tuple(clamp_ranges(ranges, total_duration))
+
+
+# 保護によって残った無音の合計秒 (ログ用。切らなかった量が分かるようにする)
+def _protected_silence_sec(silence_ranges, protect):
+    total = 0.0
+    for p_start, p_end in protect:
+        for s_start, s_end in silence_ranges or []:
+            lo = max(float(s_start), float(p_start))
+            hi = min(float(s_end), float(p_end))
+            if hi > lo:
+                total += hi - lo
+
+    return total
 
 
 # 残す区間の「音声のみ」を連結した一時ファイルを作る (§7.3)

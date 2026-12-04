@@ -430,5 +430,72 @@ class ReportTest(unittest.TestCase):
             pv.validate(_plan([_scene("sc1", 100.0, 130.0)]), settings=_LONG)
 
 
+# 保護区間 (V16 / ver15 resolve1 §7.4)
+#
+# カテゴリー規則で「必ず残す」と決めた区間の途中でシーンを切ると、
+# 適用段で弾かれて「適用できませんでした」が増えるだけなので、作る前に広げる。
+class ProtectedRangeTest(unittest.TestCase):
+
+    # 保護区間の途中で終わるシーンは覆う側へ広がる
+    def test_scene_is_widened_to_cover(self):
+        plan = _plan([_scene("sc1", 100.0, 130.0)])
+
+        validated, report = pv.validate(plan, settings=_LONG,
+                                        keeps=[{"start": 120.0, "end": 180.0}])
+
+        scene = validated["scenes"][0]
+        self.assertEqual(100.0, scene["source_start"])
+        self.assertEqual(180.0, scene["source_end"])
+        self.assertTrue(any(note["check"] == "V16" for note in report.notes))
+
+    # 前へも広がる (保護区間の途中から始まるシーン)
+    def test_scene_is_widened_backwards(self):
+        plan = _plan([_scene("sc1", 100.0, 130.0)])
+
+        validated, _ = pv.validate(plan, settings=_LONG,
+                                   keeps=[{"start": 60.0, "end": 110.0}])
+
+        self.assertEqual(60.0, validated["scenes"][0]["source_start"])
+        self.assertEqual(130.0, validated["scenes"][0]["source_end"])
+
+    # 掛かっていない保護区間は無視する (シーンを勝手に増やさない)
+    def test_untouched_protection_is_ignored(self):
+        plan = _plan([_scene("sc1", 100.0, 130.0)])
+
+        validated, report = pv.validate(plan, settings=_LONG,
+                                        keeps=[{"start": 600.0, "end": 700.0}])
+
+        self.assertEqual(100.0, validated["scenes"][0]["source_start"])
+        self.assertEqual(130.0, validated["scenes"][0]["source_end"])
+        self.assertFalse(any(note["check"] == "V16" for note in report.notes))
+
+    # 保護区間を渡さない呼び出しは従来と完全に同一 (回帰)
+    def test_without_keeps_it_is_unchanged(self):
+        plan = _plan([_scene("sc1", 100.0, 130.0)])
+
+        before, _ = pv.validate(plan, settings=_LONG)
+        after, _ = pv.validate(_plan([_scene("sc1", 100.0, 130.0)]),
+                               settings=_LONG, keeps=[])
+
+        self.assertEqual(before["scenes"], after["scenes"])
+
+    # (start, end) の対でも受ける
+    def test_pairs_are_accepted(self):
+        plan = _plan([_scene("sc1", 100.0, 130.0)])
+
+        validated, _ = pv.validate(plan, settings=_LONG, keeps=[(120.0, 150.0)])
+
+        self.assertEqual(150.0, validated["scenes"][0]["source_end"])
+
+    # VOD の尺を超えて広げない
+    def test_widening_stops_at_the_duration(self):
+        plan = _plan([_scene("sc1", 100.0, 130.0)], duration_sec=140.0)
+
+        validated, _ = pv.validate(plan, duration_sec=140.0, settings=_LONG,
+                                   keeps=[(120.0, 300.0)])
+
+        self.assertEqual(140.0, validated["scenes"][0]["source_end"])
+
+
 if __name__ == "__main__":
     unittest.main()

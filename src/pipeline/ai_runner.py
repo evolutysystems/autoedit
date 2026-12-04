@@ -22,9 +22,10 @@ import os
 import tempfile
 import time
 
-from ..ai import (context_builder, plan_applier, plan_schema, plan_validator,
-                  planner, profile as ai_profile, review_report, reviewer,
-                  scene_finder, scene_scanner)
+from ..ai import (context_builder, event_scan as ai_event_scan,
+                  genre_classify as ai_genre_classify, plan_applier,
+                  plan_schema, plan_validator, planner, profile as ai_profile,
+                  review_report, reviewer, scene_finder, scene_scanner)
 from ..ai import config as ai_config
 from ..archive import clip_writer, config as archive_config, vod_rebase
 from ..archive import pipeline as archive_pipeline
@@ -91,11 +92,16 @@ class AiRunResult:
 # comments     : comment_source.normalize_comments 済みのチャット
 #                (R4 / docs/request/ver14/resolve1.md §4.4)。素材の下ごしらえへ
 #                渡すと、配信者が読み上げた所のテロップへ候補の印が付く。
+# keeps        : カテゴリー規則で決まった保護区間 [(start, end), ...] (VOD 絶対秒 /
+#                ver15 resolve1 §7.2)。渡すとその区間へ無音カットを掛けない。
+# category     : カテゴリーの控え (archive/category.to_project の結果 / §3.3)。
+#                プロジェクトへ残し、再編集でも同じ規則を使えるようにする。
 def run_plan(input_path, settings, plan, target=None, project_path="",
              duration_sec=0.0, progress_cb=None, cancel_cb=None,
              vod_source=None, vod_scan=None, stack=None, media_dir="",
              prepare=None, vertical=True, rebase_plan=None, vertical_build=None,
-             report=None, curve=None, kept_ratio=1.0, comments=None):
+             report=None, curve=None, kept_ratio=1.0, comments=None,
+             keeps=None, category=None, vod_meta=None, request=None):
     stage_timer.reset()
     started_at = time.monotonic()
     if not input_path or not os.path.exists(input_path):
@@ -117,7 +123,9 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
         validated, checked = plan_validator.validate(
             plan, duration_sec=duration, settings=settings, target=chosen,
             # max_sec は出力尺なので素材尺へ割り戻して測る (resolve3.md §9)
-            kept_ratio=kept_ratio)
+            kept_ratio=kept_ratio,
+            # 保護区間を部分的に切るシーンは覆う側へ広げる (ver15 resolve1 §7.4)
+            keeps=keeps)
     # 呼び出し側が記録を持っているなら (run_ai) そこへ足す。件数を分けて数えない。
     if report is None:
         report = checked
@@ -152,7 +160,11 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
                 # 読み上げコメントの候補付け (R4 / ver14 resolve1 §4.4)。
                 # 差し替えた prepare がこの引数を取らない場合に備えて
                 # チャットが無いときは渡さない (テストの足場を壊さない)。
-                **({"comments": comments} if comments else {})))
+                **({"comments": comments} if comments else {}),
+                # 保護区間 (ver15 resolve1 §7.2)。同じ理由で**あるときだけ**渡す
+                **({"protect_ranges": _protect_pairs(keeps)} if keeps else {}),
+                # 配信タイトル・カテゴリー (文字起こしの initial_prompt / §3.4)
+                **({"vod_meta": vod_meta} if vod_meta else {})))
     if not prepared:
         raise AiPlanError(tr("EditPlan に使えるシーンがありません。"))
 
@@ -162,7 +174,9 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
     with stage_timer.timed("ai_build"):
         timeline = archive_timeline.build_archive_timeline(
             prepared, clip_settings, source_path=input_path, curve=curve,
-            vod_source=vod_source, vod_analysis=vod_scan)
+            vod_source=vod_source, vod_analysis=vod_scan, category=category,
+            # 利用者が実行前に入力した指示 (ver16 resolve1 §7.1)
+            request=request)
 
     # ---- ⑤ 適用
     _check_cancel(cancel_cb)
@@ -370,11 +384,16 @@ class AiAutoResult:
 # targets   : ["youtube_long", "youtube_shorts"] など。省略時は ai.plan.targets
 # comments  : comment_source.normalize_comments 済みのコメント
 # source    : {"video_id","title","game","width","height","fps"} (分かるものだけ)
+# meta      : twitch_source.video_meta の結果 (カテゴリー・章)。
+#             渡すとジャンル別の「必ず残す区間」が効く (ver15 resolve1 §7.0)
+# request   : 実行前に利用者が入力した指示 (ai/user_request.Directive / ver16 resolve1)。
+#             **設定と保護規則への適用は画面側が済ませてある**ため、ここでは
+#             文の指示 (形 A) を payload へ運ぶだけ。None なら従来と完全に同一
 # analyze / transcribe / prepare : 工程の差し替え口 (テストは ffmpeg を呼ばない)
 def run_ai(input_path, settings, provider=None, targets=None, analysis=None,
            comments=None, source=None, duration_sec=0.0, progress_cb=None,
            cancel_cb=None, vod_source=None, prepare=None, transcribe=None,
-           analyze=None, vertical=True, reuse_eval=True):
+           analyze=None, vertical=True, reuse_eval=True, meta=None, request=None):
     cfg = ai_config.ai_config(settings)
     chosen = [target for target in (targets or cfg["plan"]["targets"])
               if target in plan_schema.TARGETS]
@@ -393,11 +412,19 @@ def run_ai(input_path, settings, provider=None, targets=None, analysis=None,
                           lambda ratio, label: _notify(
                               progress_cb, 0.05 + ratio * 0.35, label),
                           comments, None,
-                          scan=_scan_runner(settings, provider, cancel_cb))
+                          scan=_scan_runner(settings, provider, cancel_cb),
+                          # カテゴリー規則の「必ず残す区間」(ver15 resolve1 §7)
+                          meta=meta,
+                          event_scan=event_scan_runner(settings, provider, cancel_cb),
+                          # 未知のゲーム名を AI へ聞く (既定 OFF / §4.3)
+                          classify=classify_runner(settings, provider))
     duration = float(duration_sec or analysis.get("duration", 0.0) or 0.0)
 
     bundle = context_builder.build(analysis, settings, source=source,
-                                   comments=comments)
+                                   comments=comments, request=request)
+    if request is not None:
+        _logger.info("利用者の指示を構成へ渡します: %s",
+                     getattr(request, "summary", lambda: "")() or tr("規則なし"))
     if bundle.moments:
         _logger.info("AI の山: %d 件 (採点へ混ぜた比率 %.2f)",
                      len(bundle.moments), archive_pipeline.ai_scan_weight(settings))
@@ -467,7 +494,13 @@ def run_ai(input_path, settings, provider=None, targets=None, analysis=None,
             cancel_cb=cancel_cb, vod_source=vod_source, prepare=prepare,
             vertical=vertical, report=report,
             curve=analysis.get("curve") or [],
-            kept_ratio=bundle.kept_ratio, comments=comments)
+            kept_ratio=bundle.kept_ratio, comments=comments,
+            # 保護区間とカテゴリーの控え (ver15 resolve1 §7.2 / §3.3)
+            keeps=analysis.get("keeps") or [],
+            category=analysis.get("category") or {},
+            vod_meta=_vod_meta(meta, source, analysis),
+            # 利用者の指示 (プロジェクトへ控える / ver16 resolve1 §7.1)
+            request=request)
         run.review = checked
         _write_report(run, plan, bundle, ranked, checked, settings)
         runs.append(run)
@@ -478,6 +511,67 @@ def run_ai(input_path, settings, provider=None, targets=None, analysis=None,
 
     return AiAutoResult(bundle=bundle, scenes=scenes, report=report, runs=runs,
                         eval_path=plan_schema.eval_path_for(primary))
+
+
+# 文字起こしの initial_prompt へ渡す配信タイトル・カテゴリー (ver15 resolve1 §3.4)。
+# meta → source → 解析の控え の順に拾う (どれも無ければ空 = 従来と同一)。
+def _vod_meta(meta, source, analysis):
+    meta = meta if isinstance(meta, dict) else {}
+    source = source if isinstance(source, dict) else {}
+    category = (analysis or {}).get("category") or {}
+    title = str(meta.get("title") or source.get("title") or "")
+    game = str(meta.get("game") or source.get("game") or category.get("game") or "")
+    if not title and not game:
+        return {}
+
+    return {"title": title, "game": game}
+
+
+# 未知のゲーム名からジャンルを当てる関数を返す (ver15 resolve1 §4.3)。
+#
+# archive/pipeline は ai/ を import しないため、ここで作って**関数として**渡す。
+# archive.category.classify_with_ai が false (既定) のときは呼ばれない
+# (判定の順序を持っているのは category 側であり、鍵もあちらで見る)。
+def classify_runner(settings, provider):
+    return ai_genre_classify.classifier(settings, provider)
+
+
+# 保護区間を (start, end) の対の一覧へ直す (ver15 resolve1 §7.2)。
+# analyze の戻り値は {"start","end","labels",…} の辞書なので、素材の下ごしらえへ
+# 渡す形へ合わせる。対の一覧をそのまま渡された場合もそのまま通す。
+def _protect_pairs(keeps):
+    pairs = []
+    for item in keeps or []:
+        if isinstance(item, dict):
+            start, end = float(item.get("start", 0.0)), float(item.get("end", 0.0))
+        else:
+            start, end = float(item[0]), float(item[1])
+        if end > start:
+            pairs.append((start, end))
+
+    return pairs
+
+
+# 映像イベント検出 (D3) を archive/pipeline へ渡す形にする (ver15 resolve1 §6.3)。
+#
+# pipeline は ai/ を import しない。**関数を渡す**ことで依存の向きを保つ
+# (_scan_runner と同じ作法)。プロバイダーが無い・設定で切ってあるときは None を返し、
+# pipeline 側は音のリアクション (D1) とコメント (D2) だけで保護区間を作る。
+def event_scan_runner(settings, provider, cancel_cb=None):
+    cfg = ai_config.ai_config(settings)["event_scan"]
+    if provider is None or not cfg.get("enabled", True):
+        return None
+
+    def run(input_path, spans, anchors, duration, per_sec=None):
+        # フレームはここで作って片づける (送信後に消える)。
+        with tempfile.TemporaryDirectory(prefix="ai_event_",
+                                         ignore_cleanup_errors=True) as workdir:
+            return ai_event_scan.scan(
+                input_path, settings, provider, anchors=anchors, spans=spans,
+                duration_sec=duration, per_sec=per_sec, workdir=workdir,
+                cancel_cb=cancel_cb)
+
+    return run
 
 
 # 採点スイープを archive/pipeline へ渡す形にする (docs/AiEditor/resolve2.md §6.2)。
@@ -529,7 +623,12 @@ def _write_report(run, plan, bundle, scenes, checked, settings):
             issues=checked.issues if checked else None,
             checks=checked.checks if checked else None,
             notes=run.report.notes if run.report else None,
-            settings=settings, source=bundle.source if bundle else None)
+            settings=settings, source=bundle.source if bundle else None,
+            # 保護区間とカテゴリー (ver15 resolve1 §7.4)。尺が伸びた理由を残す
+            keeps=getattr(bundle, "keeps", None) if bundle else None,
+            category=getattr(bundle, "category", None) if bundle else None,
+            # 利用者が実行前に入力した指示 (ver16 resolve1 §7.2)
+            request=getattr(bundle, "request", None) if bundle else None)
         run.report_html = html
         run.report_path = review_report.write_html(
             html, review_report.report_path_for(settings, run.project_path, "html"))

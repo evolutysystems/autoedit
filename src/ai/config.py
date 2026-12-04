@@ -23,6 +23,10 @@ ROLE_PLAN = "plan"
 ROLE_REVIEW = "review"
 ROLE_PROFILE = "profile"
 ROLE_CLASSIFY = "classify"
+# 映像イベント検出 (ver15 resolve1 §6.3)
+ROLE_EVENT_SCAN = "event_scan"
+# 利用者が実行前に入力した指示の判定 (ver16 resolve1 §4.2)
+ROLE_REQUEST = "request"
 
 # 設定上のモデルキー。役割と 1 対 1 ではない
 # (review_critic は役割 review のまま、より強いモデルを希望する)。
@@ -48,6 +52,8 @@ DEFAULT_AI = {
         "review_critic": "claude-opus-5-5",
         "profile": "claude-sonnet-5-5",
         "classify": "claude-haiku-5-5",
+        "event_scan": "claude-sonnet-5-5",
+        "request": "claude-sonnet-5-5",
     },
     "effort": {
         "scene_scan": "medium",
@@ -56,6 +62,8 @@ DEFAULT_AI = {
         "review": "medium",
         "profile": "medium",
         "classify": "low",
+        "event_scan": "medium",
+        "request": "low",
     },
     "max_output_tokens": 8192,
     "timeout_sec": 180,
@@ -146,6 +154,48 @@ DEFAULT_AI = {
                        "surprise": 0.15, "clarity": 0.05, "shareability": 0.10,
                        "drop_risk": -0.25},
         },
+    },
+    # 映像イベント検出 (ver15 resolve1 §6.3)。
+    # 採点スイープ (scan) の 30 秒間隔フレームでは「キルした瞬間」「クラッシュした瞬間」
+    # が原理的に写らないため、**音のリアクション (D1) をアンカーに、その前後だけ密に**
+    # 見る。全長を 2 秒間隔で送ると 200 回以上の呼び出しになり cost の上限を超える。
+    # 2026-12-03 の利用者の指示により既定 ON (止めるときは enabled=false)。
+    # 利用者が実行前に入力した指示 (ver16 resolve1 §8)。
+    #
+    # 実行ボタンの直後に 1 枚のダイアログを出し、入力された文を**その 1 回の実行だけ**
+    # に効かせる (恒久保存を選んだ設定変更だけは setting.json へ残る)。
+    # 空で OK / Esc で閉じた実行は、payload も設定も呼び出し回数も従来と完全に同一。
+    "request": {
+        "enabled": True,
+        # 入力の上限。超えた状態で OK を押すとエラーになる (2026-12-03 の回答 Q5)
+        "max_chars": 400,
+        # 文の指示 (形 A) として受け取る件数
+        "max_rules": 5,
+        # 拒否がこの回数続いたら「指示なしで続けます」と出して閉じる
+        "max_rejects": 3,
+        "max_reason_chars": 60,
+        # 設定変更の提案 (形 C) を受けるか
+        "allow_settings": True,
+        # 許可ダイアログに「次回以降も」を出すか (false なら常にこの実行だけ)
+        "allow_persist": True,
+        # そのチェックの初期状態。**既定は外す** = この実行だけ (§6.3)
+        "persist_default": False,
+        # 保護規則の上書き (形 B) を受けるか
+        "allow_keep_override": True,
+        # 判定に失敗したとき: ignore = 指示なしで続行 / stop = 実行を始めない
+        "on_error": "ignore",
+    },
+    "event_scan": {
+        "enabled": True,
+        "frame_interval_sec": 2,     # アンカー周りのフレーム間隔
+        "anchor_span_sec": 12,       # アンカーの前後に見る秒数
+        "max_anchors": 14,           # 密に見るアンカーの数 (点の高い順)
+        "images_per_request": 16,    # 1 回の呼び出しへ送る画像の枚数
+        "max_calls": 12,             # 1 本あたりの呼び出し上限
+        "min_confidence": 0.6,       # これ未満の出来事は捨てる
+        "frame_edge_px": 512,        # 送る画像の長辺
+        "fast_decode": True,
+        "max_reason_chars": 60,
     },
     "report": {
         "enabled": True, "format": "pdf", "auto_open": False,

@@ -378,6 +378,8 @@ class RunAiTest(RunnerBase):
         self.transcribed = []
         # analyze へ渡された採点スイープ (resolve2.md §6.2)
         self.scan_runners = []
+        self.metas = []
+        self.event_scan_runners = []
 
     def _analysis(self, count=3):
         return {"duration": 7200.0, "curve": [],
@@ -390,9 +392,13 @@ class RunAiTest(RunnerBase):
     # scan は AI の採点スイープ (docs/AiEditor/resolve2.md §6.2)。
     # 渡されたかどうかだけ控え、ここでは呼ばない (AI も ffmpeg も動かさない)。
     def _analyze(self, input_path, settings, progress_cb=None, comments=None,
-                 markers=None, scan=None):
+                 markers=None, scan=None, meta=None, event_scan=None,
+                 classify=None):
         self.analyzed.append(settings["archive"]["scoring"]["top_n"])
         self.scan_runners.append(scan)
+        # 必ず残す区間 (ver15 resolve1 §6.3)。run_ai が渡してくるかを見る
+        self.metas.append(meta)
+        self.event_scan_runners.append(event_scan)
         if progress_cb is not None:
             progress_cb(1.0, "採点完了")
 
@@ -423,6 +429,43 @@ class RunAiTest(RunnerBase):
         # edit_plan の鍵はテロップの扱い (subtitle_mode) で分かれる
         self.assertEqual(["scene_eval-v1", "plan-v1", "edit_plan-v1-full"],
                          [request.cache_prefix_id for request in provider.requests])
+
+    # 利用者の指示 (ver16 resolve1 §5.2 / §7)。
+    # 文の指示は payload へ入り、原文は plan とプロジェクトへ残る。
+    def test_user_request_is_carried(self):
+        from src.ai import user_request
+
+        provider = self._provider()
+        directive = user_request.Directive(text="クラッシュ優先で",
+                                           rules=["クラッシュを優先して選ぶ"])
+
+        result = self.run_ai(provider, targets=["youtube_long"],
+                             request=directive)
+
+        payloads = [request.payload for request in provider.requests]
+        self.assertTrue(all(payload.get("user_request", {}).get("text")
+                            == "クラッシュ優先で" for payload in payloads),
+                        [payload.get("user_request") for payload in payloads])
+        with open(result.runs[0].plan_path, encoding="utf-8") as handle:
+            plan = json.load(handle)
+        self.assertEqual(plan["generated"]["user_request"], "クラッシュ優先で")
+        with open(result.runs[0].project_path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        self.assertEqual(data["source"]["archive"]["user_request"]["text"],
+                         "クラッシュ優先で")
+
+    # 指示が無ければ payload も記録も従来どおり (鍵そのものを足さない)
+    def test_without_user_request(self):
+        provider = self._provider()
+
+        result = self.run_ai(provider, targets=["youtube_long"])
+
+        for request in provider.requests:
+            self.assertNotIn("user_request", request.payload)
+        with open(result.runs[0].plan_path, encoding="utf-8") as handle:
+            self.assertNotIn("user_request", json.load(handle)["generated"])
+        with open(result.runs[0].project_path, encoding="utf-8") as handle:
+            self.assertNotIn("user_request", json.load(handle)["source"]["archive"])
 
     # 候補の本数は AI 用 (既定 30) へ差し替える。設定ファイルは書き換えない (§7.1)。
     def test_candidate_count_is_the_ai_one(self):
@@ -480,7 +523,8 @@ class RunAiTest(RunnerBase):
 
     def test_no_candidate_is_fatal(self):
         def empty(input_path, settings, progress_cb=None, comments=None,
-                  markers=None, scan=None):
+                  markers=None, scan=None, meta=None, event_scan=None,
+                  classify=None):
             return {"duration": 10.0, "curve": [], "clips": [],
                     "audio_scan": None, "moments": []}
 

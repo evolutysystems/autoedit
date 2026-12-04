@@ -239,6 +239,83 @@ def _info_json(video_id, twitch_dl_path="twitch-dl", ffmpeg_dir=None, label="動
         return None
 
 
+# `twitch-dl info --json` の結果をそのまま返す公開入口 (ver15 resolve1 §3.1)。
+# 1 本の VOD で info を 2 回叩かないため、呼び出し側が 1 応答を使い回せるようにする。
+# 取れなければ None (呼び出し側は「カテゴリー無し」で続ける)。
+def fetch_info(video_id, twitch_dl_path="twitch-dl", ffmpeg_dir=None, label="配信情報"):
+    return _info_json(video_id, twitch_dl_path, ffmpeg_dir, label=label)
+
+
+# VOD のメタ情報 (タイトル・カテゴリー・章) を返す (ver15 resolve1 §3.1)
+#
+# `twitch-dl info --json` の 1 応答から取れるものだけを写す。**追加の通信はしない**
+# (data に取得済みの応答を渡せば問い合わせは起きない)。
+# 取れなければ空の辞書を返す。カテゴリーは「あれば使う」ものであり、
+# 取れないことで VOD 取得も採点も止めてはならない (コメント取得と同じ規約)。
+#
+# 戻り値: {"video_id","title","game","game_id","length_sec","broadcast_type","chapters"}
+def video_meta(video_id, twitch_dl_path="twitch-dl", ffmpeg_dir=None, data=None):
+    info = data if isinstance(data, dict) else fetch_info(
+        video_id, twitch_dl_path, ffmpeg_dir, label="配信情報")
+    if not isinstance(info, dict):
+        return {}
+
+    game = info.get("game") if isinstance(info.get("game"), dict) else {}
+    try:
+        length = max(float(info.get("lengthSeconds", 0) or 0), 0.0)
+    except (TypeError, ValueError):
+        length = 0.0
+    meta = {
+        "video_id": str(info.get("id", "") or video_id or ""),
+        "title": str(info.get("title", "") or ""),
+        "game": str(game.get("name", "") or ""),
+        "game_id": str(game.get("id", "") or ""),
+        "length_sec": length,
+        "broadcast_type": str(info.get("broadcastType", "") or ""),
+        "chapters": _chapters_of(info.get("chapters"), length),
+    }
+    _logger.info("配信情報: タイトル %r / カテゴリー %r (id %s) / 章 %d 件",
+                 meta["title"], meta["game"] or "(無し)",
+                 meta["game_id"] or "-", len(meta["chapters"]))
+    return meta
+
+
+# 章 (配信中のゲーム切替) を秒の区間へ直す (ver15 resolve1 §3.1)
+#
+# twitch-dl の章は positionMilliseconds / durationMilliseconds (VOD 先頭からの相対)
+# であり、マーカーの offset_sec と同じ基準 (ver3 resolve16 §2.4)。
+# 尺が分かるときは尺でクランプする。壊れた要素は捨て、start 昇順で返す。
+def _chapters_of(raw, length_sec=0.0):
+    length = max(float(length_sec or 0.0), 0.0)
+    out = []
+    for item in (raw if isinstance(raw, list) else []):
+        if not isinstance(item, dict):
+            continue
+        try:
+            start = float(item.get("positionMilliseconds", 0) or 0) / 1000.0
+            duration = float(item.get("durationMilliseconds", 0) or 0) / 1000.0
+        except (TypeError, ValueError):
+            continue
+        if start < 0:
+            continue
+        end = start + duration if duration > 0 else 0.0
+        if length > 0:
+            start = min(start, length)
+            end = min(end, length) if end > 0 else length
+        if end <= start:
+            continue
+        game = item.get("game") if isinstance(item.get("game"), dict) else {}
+        out.append({
+            "start": round(start, 3),
+            "end": round(end, 3),
+            "game": str(game.get("name", "") or ""),
+            "game_id": str(game.get("id", "") or ""),
+            "description": str(item.get("description", "") or ""),
+        })
+    out.sort(key=lambda c: c["start"])
+    return out
+
+
 # VOD の全長 (秒) を Twitch へ問い合わせる (ver9 resolve5 §4.6)。
 # 元 VOD を手放したあと、追加ダイアログの上限として使う。
 # 取れなければ 0.0 = 上限チェックをしない (従来どおりの退避)。
@@ -255,8 +332,11 @@ def video_length_sec(video_id, twitch_dl_path="twitch-dl", ffmpeg_dir=None):
 # VOD で利用できる画質の一覧を返す。
 # 戻り値: [{"name","group_id","resolution","is_source"}] / 取得できないときは []。
 # 取れなくても VOD 取得自体は続けられるよう、失敗は例外にせず空リストで返す。
-def list_qualities(video_id, twitch_dl_path="twitch-dl", ffmpeg_dir=None):
-    data = _info_json(video_id, twitch_dl_path, ffmpeg_dir, label="画質一覧")
+# data に `twitch-dl info --json` の応答を渡すと問い合わせを行わない
+# (1 本の VOD で info を 2 回叩かないため / ver15 resolve1 §3.1)。
+def list_qualities(video_id, twitch_dl_path="twitch-dl", ffmpeg_dir=None, data=None):
+    data = data if isinstance(data, dict) else _info_json(
+        video_id, twitch_dl_path, ffmpeg_dir, label="画質一覧")
     if data is None:
         _logger.info("希望画質のまま続行します")
         return []
@@ -330,7 +410,7 @@ def resolve_quality(playlists, preferred="source"):
 def download_vod(video_id, work_dir, twitch_dl_path="twitch-dl", quality="source",
                  auth_token="", start=None, end=None, progress_cb=None, ffmpeg_dir=None,
                  quality_fallback=True, ffmpeg_cfg=None, min_free_bytes=0,
-                 keep_cache_on_error=False, details=None):
+                 keep_cache_on_error=False, details=None, fetch_meta=False):
     os.makedirs(work_dir, exist_ok=True)
     out_template = os.path.join(work_dir, "vod_{id}.{format}")
     expected = os.path.join(work_dir, f"vod_{video_id}.mp4")
@@ -372,8 +452,14 @@ def download_vod(video_id, work_dir, twitch_dl_path="twitch-dl", quality="source
     wanted = quality or "source"
     playlists = []
     chosen = wanted
+    # `twitch-dl info --json` は 1 回だけ叩き、画質一覧とカテゴリーの両方へ使い回す
+    # (ver15 resolve1 §3.1)。fetch_meta=False・quality_fallback=False のときは
+    # 従来どおり問い合わせない。
+    info = None
+    if quality_fallback or fetch_meta:
+        info = fetch_info(video_id, twitch_dl_path, ffmpeg_dir)
     if quality_fallback:
-        playlists = list_qualities(video_id, twitch_dl_path, ffmpeg_dir)
+        playlists = list_qualities(video_id, twitch_dl_path, ffmpeg_dir, data=info)
         chosen = resolve_quality(playlists, wanted)
         if chosen != wanted:
             message = (f"{wanted} 画質が無いため {chosen} で取得します "
@@ -427,19 +513,28 @@ def download_vod(video_id, work_dir, twitch_dl_path="twitch-dl", quality="source
                size=disk.human(size)))
     _logger.info("VOD 取得完了: %s (%s / 画質 %s)",
                  expected, disk.human(_size_or_zero(expected)), chosen)
-    _fill_source_details(details, video_id, chosen, expected, ffmpeg_cfg)
+    _fill_source_details(details, video_id, chosen, expected, ffmpeg_cfg,
+                         info=info if fetch_meta else None)
     return expected
 
 
 # 取得元の控えを書き戻す (ver9 resolve5 §4.3)。
 # 元 VOD を手放したあとに区間だけ取り直すには、どの動画のどの画質から作ったのかが
 # 残っていなければならない。全長は追加ダイアログの上限に使う。
-def _fill_source_details(details, video_id, quality, path, ffmpeg_cfg):
+# info (`twitch-dl info --json` の応答) を渡すと、タイトル・カテゴリー・章も控える
+# (ver15 resolve1 §3.1)。取れなかった欄は書かない (既存プロジェクトとの差分を増やさない)。
+def _fill_source_details(details, video_id, quality, path, ffmpeg_cfg, info=None):
     if details is None:
         return
     details["provider"] = "twitch"
     details["video_id"] = str(video_id)
     details["quality"] = str(quality or "")
+    meta = video_meta(video_id, data=info) if isinstance(info, dict) else {}
+    for key in ("title", "game", "game_id"):
+        if meta.get(key):
+            details[key] = meta[key]
+    if meta.get("chapters"):
+        details["chapters"] = meta["chapters"]
     if ffmpeg_cfg is None:
         return                  # テスト等の ffprobe を持たない経路では測らない
     from ..modules import ffmpeg_runner       # noqa: PLC0415 (循環 import を避ける)

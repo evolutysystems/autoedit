@@ -4,7 +4,8 @@
 from ..i18n import tr
 from ..modules import ffmpeg_runner
 from ..utils.logger import get_logger
-from . import comment_source, config, features, marker_source, scoring
+from . import (category, comment_source, config, features, keep_events,
+               marker_source, scoring)
 
 _logger = get_logger(__name__)
 
@@ -58,6 +59,22 @@ def scoring_mode(settings):
 # ai/config.MIN_KEPT_RATIO と同じ下限を持つ (archive/ は ai/ を import しないため写し)。
 # 0.2 → 0.45 (2026-11-29 の応急 / 理由は ai/config.MIN_KEPT_RATIO のコメント)。
 _MIN_KEPT_RATIO = 0.45
+
+
+# 保護区間を考えて残存率を上げる (ver15 resolve1 §7.3)
+#
+#   kept = (保護された秒 + 保護外の秒 x 従来の残存率) / 全長
+#
+# 保護区間は無音カットで切られないため、ここを直さないと素材を集めすぎて尺が溢れる。
+# 保護が 0 秒なら従来式と一致する。
+def adjust_kept_ratio(kept, protected_sec, duration_sec):
+    duration = float(duration_sec or 0.0)
+    protected = min(max(float(protected_sec or 0.0), 0.0), duration)
+    if duration <= 0 or protected <= 0:
+        return kept
+    value = (protected + (duration - protected) * float(kept)) / duration
+
+    return max(min(value, 1.0), _MIN_KEPT_RATIO)
 
 
 def kept_ratio(cells):
@@ -131,9 +148,17 @@ def _run_scan(scan, input_path, settings, cells, comments, duration):
 #           **省略時は今までと完全に同じ挙動**であり、従来の切り抜き (経路 B) は変わらない。
 #           渡すのは AI 編集 (経路 D) だけ。関数で受けることで pipeline が ai/ を
 #           import せずに済む (依存の向き / resolve1.md §4)。
-# 戻り値: {"duration", "curve"(窓スコア列), "clips"(TOP5候補), "moments"(AI の山)}
+# meta    : twitch_source.video_meta の結果 (配信タイトル・カテゴリー・章)。
+#           省略/None ならカテゴリー無し = ジャンル規則は効かない (従来と同一)。
+# classify : 未知のゲーム名を AI へ聞く関数 (ver15 resolve1 §4.3 / 既定は渡さない)。
+#           classify(game_name, game_id) -> {"genre","confidence"}。
+# event_scan: AI の映像イベント検出 (ver15 resolve1 §6.3)。
+#           event_scan(input_path, spans, anchors, duration, per_sec) -> 出来事の一覧。
+#           **省略時は D1/D2 だけで保護区間を作る**。scan と同じく関数で受けることで
+#           pipeline が ai/ を import せずに済む。
+# 戻り値: {"duration", "curve", "clips", "moments", "keeps", "category", "genre_spans"}
 def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
-            scan=None):
+            scan=None, meta=None, event_scan=None, classify=None):
     ffmpeg_cfg = settings.get("ffmpeg", {})
     ffmpeg_runner.ensure_available(ffmpeg_cfg)
 
@@ -157,7 +182,8 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
     if not cells:
         _logger.warning("特徴が空のため採点できません")
         return {"duration": duration, "curve": [], "clips": [],
-                "audio_scan": audio_scan, "moments": [], "kept_ratio": 1.0}
+                "audio_scan": audio_scan, "moments": [], "kept_ratio": 1.0,
+                "keeps": [], "category": {}, "genre_spans": []}
 
     # コメントをセルへ集計し、急増ボーナス(平均コメント数/分)を有効化する (R3 / resolve17 §4.4.1)。
     # コメント未取得なら comment_spike=False のまま = 従来どおり音声のみ採点で完走する。
@@ -214,11 +240,31 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
                      len(markers), len(forced),
                      marker_cfg["before_sec"], marker_cfg["after_sec"])
 
+    # カテゴリー由来の「必ず残す区間」(ver15 resolve1 §5 / §7)。
+    #
+    # **AI の採点が走った実行だけ**で作る (利用者の指示 2026-12-03 / §7.0)。
+    # scan is None = 機械採点 (方式 A) だけの実行であり、従来と完全に同一の結果にする。
+    keep_cfg = config.keep_rules_config(settings)
+    spans = category.genre_timeline(meta, duration, cfg=config.category_config(settings),
+                                    classify=classify)
+    keeps = []
+    if config.keep_rules_active(keep_cfg, ai_scanned=scan is not None):
+        keeps = _detect_keeps(input_path, settings, keep_cfg, audio_scan, comments,
+                              duration, spans, event_scan)
+    elif meta:
+        _logger.info("保護区間は作りません (適用条件 %s / AI 採点 %s)",
+                     keep_cfg["apply_to"], scan is not None)
+    forced = forced + keep_events.to_sections(keeps)
+
     # イベント統合 + 候補の選択 (マーカー由来の強制区間は枠を消費しない)。
     #
     # 尺の目標があれば**点の高い順に積み上げ、目標に達したら終了**する
     # (resolve3.md §9 / 利用者の指示 2026-11-26)。無ければ従来どおり top_n 件。
-    kept = kept_ratio(cells)
+    machine_kept = kept_ratio(cells)
+    kept = adjust_kept_ratio(machine_kept, keep_events.protected_sec(keeps), duration)
+    if kept != machine_kept:
+        _logger.info("残存率の補正: %.2f → %.2f (保護 %.1fs)",
+                     machine_kept, kept, keep_events.protected_sec(keeps))
     target_sec = candidate_target_sec(settings, kept)
     clips = scoring.select_top_events(
         curve, cfg["top_n"], cfg["clip_pad_sec"], duration, forced=forced,
@@ -229,8 +275,9 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
             "候補の積み上げ: 素材 %.0fs / 目標 %.0fs (残存率 %.2f → 出力 約%.0fs 見込み)%s",
             picked_sec, target_sec, kept, picked_sec * kept,
             "" if picked_sec >= target_sec else " ← 素材が尽きました")
-    _logger.info("採点完了: 窓%d件 → %dセクション (うちマーカー由来 %d)",
-                 len(curve), len(clips), sum(1 for c in clips if c.get("marker")))
+    _logger.info("採点完了: 窓%d件 → %dセクション (うちマーカー由来 %d / 保護区間を含む %d)",
+                 len(curve), len(clips), sum(1 for c in clips if c.get("marker")),
+                 sum(1 for c in clips if c.get("keep")))
     for c in clips:
         _logger.info("  clip%d: %.1f-%.1f 点=%s (感情%s/コメント%s)%s",
                      c["index"], c["start"], c["end"], c["score"], c["emotion"], c["comment"],
@@ -241,8 +288,38 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
     return {"duration": duration, "curve": curve, "clips": clips,
             # 書き出しへ引き継ぐ全長 1 パス解析の結果 (resolve3 R5)
             "audio_scan": audio_scan,
+            # カテゴリー由来の保護区間 (VOD 絶対秒 / ver15 resolve1 §7)。
+            # 無音カットを掛けない区間として下ごしらえまで運ぶ
+            "keeps": keeps,
+            # プロジェクトへ残すカテゴリーの控え / ジャンルの時間割 (§3.3 / §4.4)
+            "category": category.to_project(meta, spans),
+            "genre_spans": spans,
             # AI の山 (スイープを行わなければ空)。構成と後段の編集が使う
             "moments": moments,
             # 無音を除いて残る割合の見積り (resolve3.md §9)。
             # 構成が「出力尺」で尺を決めるために使う
             "kept_ratio": kept}
+
+
+# カテゴリー由来のイベントを検出し保護区間へ直す (ver15 resolve1 §6)
+#
+# D1 (音) → D3 (AI の映像イベント) → 保護区間 の順。
+# D3 は D1 のリアクションをアンカーに呼ぶため、この順でなければならない。
+# **どの段が落ちても保護 0 件で続ける** (従来と同じ結果になるだけ)。
+def _detect_keeps(input_path, settings, keep_cfg, audio_scan, comments, duration,
+                  spans, event_scan):
+    events = keep_events.detect(audio_scan, comments, duration, spans,
+                                cfg=keep_cfg)
+    if event_scan is not None:
+        try:
+            found = list(event_scan(input_path, spans, events, duration,
+                                    (audio_scan or {}).get("per_sec")) or [])
+        except Exception as e:  # noqa: BLE001 (AI が落ちても D1/D2 で続ける)
+            _logger.warning("映像イベントの検出に失敗しました (音の山だけで続けます): %s", e)
+            found = []
+        if found:
+            events = keep_events.merge_ai_events(events, found, spans, duration)
+    if not events:
+        return []
+
+    return keep_events.to_protect_ranges(events, duration, cfg=keep_cfg)

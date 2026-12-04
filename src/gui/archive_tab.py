@@ -36,6 +36,7 @@ from ..ai import config as ai_config
 from ..ai import consent as ai_consent
 from ..ai import provider as ai_provider
 from ..ai import usage_log as ai_usage_log
+from ..ai import user_request as ai_user_request
 from ..archive.twitch_auth import MARKER_SCOPE, TwitchAuth
 from ..exceptions import PipelineCancelled, TwitchError
 from ..i18n import tr
@@ -54,6 +55,7 @@ from ..utils.logger import get_logger
 from . import ai_report, theme
 from .failure_message import format_failure_message
 from .archive_result_window import ArchiveResultBridge
+from .ai_request_dialog import ask_user_request
 from .points_indicator import WatermarkConfirmBridge
 from .project_library_dialog import ProjectLibraryDialog
 from .project_resume_row import ProjectResumeRow
@@ -75,6 +77,9 @@ _THEME_PLACEHOLDER = "(任意)テーマを決めてください"
 # 入力モード
 _MODE_LOCAL = "local"
 _MODE_TWITCH = "twitch"
+
+# 「まだ作っていない」を表す印 (None は「作ったが使えない」と区別する)
+_UNSET = object()
 
 
 # Twitch ログイン(OAuth)をワーカースレッドで実行する (ブラウザ認可待ちで UI を固めない)
@@ -150,18 +155,28 @@ class ArchiveAnalyzeWorker(QThread):
         # 利用量の記録はスイープを回すときだけ持つ (§17.2 と同じ作法)
         self._tracker = (ai_usage_log.UsageTracker(settings)
                          if self._use_ai_scan else None)
+        # プロバイダーは 1 回だけ作って採点スイープと映像イベント検出で共有する
+        self._provider_cache = _UNSET
 
     def run(self):
         try:
             input_path, comments, markers, vod_source = self._prepare_source()
+            # 配信カテゴリー (ver15 resolve1 §3.2)。取得時の控えから組む
+            # (ここで通信は起きない)。ローカル動画経路では空のまま。
+            meta = self._meta_of(vod_source)
             result = pipeline.analyze(input_path, self._settings,
                                       progress_cb=self._emit,
                                       comments=comments, markers=markers,
-                                      scan=self._scan())
+                                      scan=self._scan(),
+                                      meta=meta,
+                                      event_scan=self._event_scan(),
+                                      classify=self._classify())
             # vod_source は「元 VOD を手放したあとに区間だけ取り直す」ための控え
             # (ver9 resolve5 §4.3)。ローカル動画経路では None になる。
             self.finished_ok.emit({"result": result, "input_path": input_path,
                                    "vod_source": vod_source,
+                                   # 配信タイトル・カテゴリー (ver15 resolve1 §3.2)
+                                   "meta": meta,
                                    # 経路 D (AI) がコメントも材料に使う (§5.1)。
                                    # 採点済みの結果を渡し直すため一緒に返す。
                                    "comments": comments})
@@ -181,17 +196,59 @@ class ArchiveAnalyzeWorker(QThread):
     # 使わないとき・AI が使えないときは None。**None なら従来と完全に同じ**であり、
     # 経路 B (AI 無効) では課金も通信も発生しない。
     def _scan(self):
-        if not self._use_ai_scan:
-            return None
-        provider = ai_provider.create_provider(
-            self._settings, services_config.shared_auth(self._settings),
-            self._tracker)
+        provider = self._provider()
         if provider is None:
-            _logger.info("AI を使えないため採点スイープを行いません (機械採点で続けます)")
-
             return None
 
         return ai_runner.scan_runner(self._settings, provider)
+
+    # AI の映像イベント検出 (D3 / ver15 resolve1 §6.3) を pipeline へ渡す形で返す。
+    #
+    # 使わないとき・AI が使えないときは None。**None なら音のリアクション (D1) と
+    # コメント (D2) だけで保護区間を作る**。保護そのものを行うかの判定は
+    # archive/pipeline が「AI の採点が走ったか」で決める (§7.0)。
+    def _event_scan(self):
+        provider = self._provider()
+        if provider is None:
+            return None
+
+        return ai_runner.event_scan_runner(self._settings, provider)
+
+    # 未知のゲーム名を AI へ聞く関数 (ver15 resolve1 §4.3)。
+    # 既定では archive.category.classify_with_ai が false のため呼ばれない。
+    def _classify(self):
+        provider = self._provider()
+        if provider is None:
+            return None
+
+        return ai_runner.classify_runner(self._settings, provider)
+
+    # AI のプロバイダーを 1 つだけ作って使い回す (採点スイープと映像イベントで共有)。
+    # 同意していない・AI が無効なときは None。
+    def _provider(self):
+        if not self._use_ai_scan:
+            return None
+        if self._provider_cache is _UNSET:
+            self._provider_cache = ai_provider.create_provider(
+                self._settings, services_config.shared_auth(self._settings),
+                self._tracker)
+            if self._provider_cache is None:
+                _logger.info("AI を使えないため採点スイープを行いません (機械採点で続けます)")
+
+        return self._provider_cache
+
+    # 取得時の控え (details) から配信タイトル・カテゴリーを組む (ver15 resolve1 §3.2)
+    def _meta_of(self, vod_source):
+        source = vod_source if isinstance(vod_source, dict) else {}
+        if not source.get("game") and not source.get("title"):
+            return {}
+
+        return {"video_id": str(source.get("video_id", "") or ""),
+                "title": str(source.get("title", "") or ""),
+                "game": str(source.get("game", "") or ""),
+                "game_id": str(source.get("game_id", "") or ""),
+                "length_sec": float(source.get("vod_duration_sec", 0.0) or 0.0),
+                "chapters": list(source.get("chapters") or [])}
 
     # モードに応じて
     # (ローカル動画パス, 正規化コメント or None, マーカー or None, 取得元の控え or None)
@@ -245,7 +302,10 @@ class ArchiveAnalyzeWorker(QThread):
             quality_fallback=dl["vod_quality_fallback"],
             ffmpeg_cfg=self._settings.get("ffmpeg", {}),
             min_free_bytes=disk.required_from_gb(general.get("min_free_space_gb", 20)),
-            keep_cache_on_error=dl["keep_cache_on_error"], details=vod_source)
+            keep_cache_on_error=dl["keep_cache_on_error"], details=vod_source,
+            # 配信カテゴリーも控える (ver15 resolve1 §3.2)。
+            # 画質一覧と同じ 1 応答から読むため**追加の通信は起きない**。
+            fetch_meta=config.category_config(self._settings)["enabled"])
 
         # コメント取得。失敗してもコメント無しで採点続行 (resolve17 §5)
         comments = None
@@ -298,7 +358,7 @@ class ArchiveClipWorker(QThread):
     def __init__(self, input_path, settings, clips, result_callback=None,
                  curve=None, parent=None, points=None,
                  watermark_confirm_callback=None, vod_source=None, vod_scan=None,
-                 comments=None):
+                 comments=None, keeps=None, vod_meta=None):
         super().__init__(parent)
         self._input_path = input_path
         self._settings = settings
@@ -319,6 +379,11 @@ class ArchiveClipWorker(QThread):
         # 取得元の控え (ver9 resolve5 §4.3)。プロジェクトへ残し、元 VOD を
         # 手放したあとに区間だけ取り直すために使う。
         self._vod_source = vod_source
+        # カテゴリー規則の保護区間 (ver15 resolve1 §7.2)。渡すとその区間へ
+        # 無音カットを掛けない。経路 B では既定で空 (§7.0)。
+        self._keeps = keeps or []
+        # 配信タイトル・カテゴリー (文字起こしの initial_prompt / §3.4)
+        self._vod_meta = vod_meta or {}
 
     def run(self):
         try:
@@ -329,7 +394,9 @@ class ArchiveClipWorker(QThread):
                 curve=self._curve, points=self._points,
                 watermark_confirm_callback=self._watermark_confirm_callback,
                 vod_source=self._vod_source, vod_scan=self._vod_scan,
-                cancel_cb=self._is_cancelled, comments=self._comments)
+                cancel_cb=self._is_cancelled, comments=self._comments,
+                # 保護区間と配信カテゴリー (ver15 resolve1 §7.2 / §3.4)
+                keeps=self._keeps, vod_meta=self._vod_meta)
             self.finished_ok.emit(outputs)
         except Exception as e:  # noqa: BLE001 (GUI へ集約通知)
             _logger.exception("切り抜き+焼き込みに失敗")
@@ -416,13 +483,19 @@ class ArchiveAiWorker(QThread):
     failed = Signal(str)
 
     def __init__(self, input_path, settings, analysis, comments=None, source=None,
-                 vod_source=None, parent=None):
+                 vod_source=None, parent=None, meta=None, request=None):
         super().__init__(parent)
         self._input_path = input_path
         self._settings = settings
         self._analysis = analysis
         self._comments = comments
         self._source = source
+        # 配信タイトル・カテゴリー (ver15 resolve1 §3.2)。
+        # 採点済みの結果を渡すため、ここでは文字起こしの種としてだけ使う。
+        self._meta = meta or {}
+        # 利用者の指示 (ver16 resolve1 §5.2)。設定と保護規則への適用は
+        # 画面側で済んでおり、ここでは文の指示を payload へ運ぶだけ。
+        self._request = request
         self._vod_source = vod_source
         # 中止の要求 (resolve3 R9-5 と同じ作法)
         self._cancel_requested = False
@@ -436,7 +509,8 @@ class ArchiveAiWorker(QThread):
                 self._input_path, self._settings, self._provider(),
                 analysis=self._analysis, comments=self._comments,
                 source=self._source, vod_source=self._vod_source,
-                progress_cb=self._emit, cancel_cb=self._is_cancelled)
+                progress_cb=self._emit, cancel_cb=self._is_cancelled,
+                meta=self._meta, request=self._request)
             self.finished_ok.emit(result)
         except PipelineCancelled:
             self.cancelled.emit()
@@ -489,6 +563,13 @@ class ArchiveTabWidget(QWidget):
         self._analyze_worker = None
         self._clip_worker = None
         self._login_worker = None
+        # この 1 回の実行だけに使う設定と、利用者の指示 (ver16 resolve1 §3.2)。
+        # self._settings は**画面が持つ設定**であり、指示では書き換えない
+        # (指示で変えた値が次の本へ残らないようにする。恒久保存を選んだときだけ別)。
+        self._run_settings = None
+        self._run_directive = None
+        # 指示の判定 1 回ぶんの利用量を数える (工程ごとに別インスタンス / §9.3)
+        self._request_tracker = None
         self._review_bridge = None  # テロップ編集画面の橋渡し (GC 防止のため保持)
         self._pending_input = None  # 採点対象の入力パス (採点→切り抜きで引き継ぐ)
         self._auth = None           # TwitchAuth (ログイン状態を保持)
@@ -1040,8 +1121,14 @@ class ArchiveTabWidget(QWidget):
         if ai_config.is_enabled(self._settings) and self._ai_scan_enabled():
             use_ai_scan = self._ensure_ai_consent()
 
+        # 利用者の指示 (ver16 resolve1 §3.2)。**ここで聞かないと間に合わない**
+        # (保護区間は採点中に作られ、尺と出力先は候補の積み上げに効く)。
+        # 空で OK / Esc は指示なしで続行。on_error=stop のときだけ実行しない。
+        if not self._ask_ai_request():
+            return
+
         self._analyze_worker = ArchiveAnalyzeWorker(
-            job, self._settings, auth=self._auth, use_ai_scan=use_ai_scan,
+            job, self._active_settings(), auth=self._auth, use_ai_scan=use_ai_scan,
             parent=self)
         self._analyze_worker.progress.connect(self._on_progress)
         self._analyze_worker.finished_ok.connect(self._on_analyze_done)
@@ -1069,7 +1156,8 @@ class ArchiveTabWidget(QWidget):
         # セクション数だけでは「何分ぶん書き出すのか」が分からなかった。
         total_sec = sum(max(float(c.get("end", 0)) - float(c.get("start", 0)), 0.0)
                         for c in clips)
-        estimate_sec = config.estimate_export_sec(self._settings, total_sec, len(clips))
+        estimate_sec = config.estimate_export_sec(self._active_settings(), total_sec,
+                                                  len(clips))
         self.status_label.setText(
             tr("{n} セクション / 合計 {length} / 想定 約 {estimate}",
                n=len(clips), length=_fmt_minutes(total_sec),
@@ -1080,31 +1168,31 @@ class ArchiveTabWidget(QWidget):
         # 経路 D: AI が有効なときは AI にシーンと構成を決めさせる (§18.1)。
         # 画面の流れは変えない (この後、既存の編集画面が開く)。
         # 同意が無ければ AI は使わず、そのまま従来の経路へ落ちる (§5.5)。
-        if ai_config.is_enabled(self._settings) and self._ensure_ai_consent():
+        if ai_config.is_enabled(self._active_settings()) and self._ensure_ai_consent():
             self._start_ai(payload, result)
             return
 
         # 追加フォント(settings/fonts)を Qt へ登録し編集画面の一覧へ反映する (resolve16 §4.2)
-        register_fonts_in_dir(resolve_fonts_dir(self._settings))
-        subtitle_cfg = self._settings.get("subtitle", {})
+        register_fonts_in_dir(resolve_fonts_dir(self._active_settings()))
+        subtitle_cfg = self._active_settings().get("subtitle", {})
 
         # 一括結果画面 (採点グラフ+字幕編集+プレビュー) をメインスレッドで開く橋渡し (R2)。
         self._review_bridge = ArchiveResultBridge(
             parent_window=self,
-            settings=self._settings,
+            settings=self._active_settings(),
             source_path=self._pending_input,
             default_font=subtitle_cfg.get("font_family", ""),
             default_size=subtitle_cfg.get("font_size", None),
             font_families=list(QFontDatabase.families()),
             theme_placeholder=tr(_THEME_PLACEHOLDER),
             # Timeline 編集画面のプレビュー一時ファイル置き場 (ver3 resolve5)
-            work_dir=config.resolve_work_dir(self._settings),
+            work_dir=config.resolve_work_dir(self._active_settings()),
         )
 
         # 準備+一括編集+切り抜き+焼き込み+結合を開始
         self._watermark_bridge = WatermarkConfirmBridge(parent_window=self)
         self._clip_worker = ArchiveClipWorker(
-            self._pending_input, self._settings, clips,
+            self._pending_input, self._active_settings(), clips,
             result_callback=self._review_bridge, curve=curve, parent=self,
             points=self._points, watermark_confirm_callback=self._watermark_bridge,
             vod_source=(payload.get("vod_source")
@@ -1113,7 +1201,12 @@ class ArchiveTabWidget(QWidget):
             vod_scan=result.get("audio_scan") if isinstance(result, dict) else None,
             # 読み上げコメントの判定にチャットを引き継ぐ (R4 / ver14 resolve1 §4.4)
             comments=(payload.get("comments")
-                      if isinstance(payload, dict) else None))
+                      if isinstance(payload, dict) else None),
+            # カテゴリー規則の保護区間 (ver15 resolve1 §7.2)。
+            # 既定 (apply_to="ai_scan") では経路 B は空で返るため従来と同一。
+            keeps=result.get("keeps") if isinstance(result, dict) else None,
+            # 配信タイトル・カテゴリー (文字起こしの initial_prompt / §3.4)
+            vod_meta=(payload.get("meta") if isinstance(payload, dict) else None))
         self._clip_worker.progress.connect(self._on_progress)
         self._clip_worker.finished_ok.connect(self._on_clip_done)
         self._clip_worker.failed.connect(self._on_failed)
@@ -1130,6 +1223,62 @@ class ArchiveTabWidget(QWidget):
     #
     # 初回 (と文面が新しくなったとき) に 1 度だけ尋ねる。同意しなければ AI を使わず、
     # **従来どおりの切り抜きで続行する** (機能ごと止めない)。
+    # この 1 回の実行に使う設定 (ver16 resolve1 §3.2)。
+    #
+    # 利用者の指示で値を変えた実行では**その実行だけのコピー**を返す。
+    # 指示が無ければ画面が持つ設定をそのまま返す (従来と完全に同一)。
+    def _active_settings(self):
+        return self._run_settings if self._run_settings is not None else self._settings
+
+    # 実行前に利用者の指示を聞く (ver16 resolve1 §3)。
+    #
+    # 戻り値: 実行を続けるか (False = 始めない)。
+    # 指示があれば実行用の設定コピーを作り、恒久保存を選ばれていれば保存する。
+    # AI が無効・同意なし・プロバイダーが無いときは何もしない (ダイアログも出ない)。
+    def _ask_ai_request(self):
+        self._run_settings = None
+        self._run_directive = None
+        if not ai_config.is_enabled(self._settings):
+            return True
+        if ai_consent.needs_consent(self._settings):
+            return True            # 同意していない = AI を使わないため聞かない
+        provider = self._request_provider()
+        if provider is None:
+            return True            # 判定できないので聞かない (§9.2)
+
+        directive, stopped = ask_user_request(
+            self, self._settings, provider,
+            context={"targets": list(
+                ai_config.ai_config(self._settings)["plan"]["targets"])})
+        if stopped:
+            _logger.info("利用者の指示を判定できなかったため実行しません")
+
+            return False
+        if directive is None:
+            return True            # 指示なし = 従来の AI 編集
+
+        self._run_directive = directive
+        self._run_settings = directive.apply(self._settings)
+        # 恒久保存を選ばれたときだけ、画面が持つ設定へも当てて保存する (§6.3)。
+        # **鍵を 1 つずつ**当てる (節ごとの代入はしない)。
+        applied = ai_user_request.persist_into(self._settings, directive)
+        if applied:
+            try:
+                save_settings(self._settings)
+            except OSError as e:
+                _logger.warning("設定を保存できませんでした: %s", e)
+
+        return True
+
+    # 判定に使うプロバイダー (利用量はこの画面のトラッカーで数える / §9.3)
+    def _request_provider(self):
+        if self._request_tracker is None:
+            self._request_tracker = ai_usage_log.UsageTracker(self._settings)
+
+        return ai_provider.create_provider(
+            self._settings, services_config.shared_auth(self._settings),
+            self._request_tracker)
+
     # 同意は setting.json へ残す (ai.consent.accepted_version)。
     def _ensure_ai_consent(self):
         if not ai_consent.needs_consent(self._settings):
@@ -1160,13 +1309,21 @@ class ArchiveTabWidget(QWidget):
     # ===== 経路 D (AI 編集 / §18.1) =====
 
     def _start_ai(self, payload, result):
-        register_fonts_in_dir(resolve_fonts_dir(self._settings))
+        register_fonts_in_dir(resolve_fonts_dir(self._active_settings()))
         vod_source = payload.get("vod_source") if isinstance(payload, dict) else None
-        source = {"video_id": str((vod_source or {}).get("video_id", "") or "")}
+        meta = payload.get("meta") if isinstance(payload, dict) else None
+        meta = meta if isinstance(meta, dict) else {}
+        # 配信タイトル・カテゴリーを AI へ渡す (ver15 resolve1 §3.2)。
+        # ここが空だと prompts の source.game も空のままになる (従来の状態)。
+        source = {"video_id": str((vod_source or {}).get("video_id", "") or ""),
+                  "title": str(meta.get("title", "") or ""),
+                  "game": str(meta.get("game", "") or "")}
         self._ai_worker = ArchiveAiWorker(
-            self._pending_input, self._settings, result,
+            self._pending_input, self._active_settings(), result,
             comments=payload.get("comments") if isinstance(payload, dict) else None,
-            source=source, vod_source=vod_source, parent=self)
+            source=source, vod_source=vod_source, meta=meta, parent=self,
+            # 利用者の指示 (ver16 resolve1 §5.2)。文の指示を構成へ運ぶ
+            request=self._run_directive)
         self._ai_worker.progress.connect(self._on_progress)
         self._ai_worker.finished_ok.connect(self._on_ai_done)
         self._ai_worker.cancelled.connect(self._on_resume_cancelled)

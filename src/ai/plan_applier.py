@@ -261,8 +261,11 @@ def _apply_subtitles(timeline, stack, cfg, plan, indexes, report, state,
         if reason:
             report.add("A5", where, schema.ACTION_DROP, reason)
             continue
+        # 本文を書き換えないモード (key) では既存テロップの尺の側を見ない
+        # (20261203 R3 / docs/error/20261203/resolve.md §5)
         existing = _subtitle_at(timeline, start, end,
-                                float(sub_cfg["reuse_min_ratio"]))
+                                float(sub_cfg["reuse_min_ratio"]),
+                                both_sides=mode != "key")
         if existing is not None:
             _edit_subtitle(timeline, stack, cfg, item, existing, report, where,
                            state, looks_only=mode == "key")
@@ -387,7 +390,15 @@ def _look_of(item):
 # 拾っていたため、0.30 秒の既存枠が 12 文字の本文を飲んでいた。
 # AI の枠と既存の枠の**両方**について覆っている比を見る。片方だけだと、
 # 長い既存テロップが短い AI テロップを飲む (および逆) を防げない。
-def _subtitle_at(timeline, start, end, reuse_min_ratio=0.0):
+#
+# both_sides=False で**AI の枠の側だけ**を見る (20261203 R3 / §5)。
+# 両側で見る決まりは「長い既存テロップが短い AI テロップを飲む = 本文が壊れる」
+# のを防ぐために入れたが (20261125c §1.2)、既定の subtitle_mode = "key" は
+# **本文を書き換えない**ため飲む事故は起こり得ない。それでも既存の尺の側を
+# 要求するため、1.0 秒の AI の枠に対して既存テロップが 1.65 秒より長いと
+# 見た目の指示が落ちていた (実測: 既存テロップ 62 本のうち 1.65 秒以下は 3 本。
+# 山場の shine / shake が 2 件落ちた)。
+def _subtitle_at(timeline, start, end, reuse_min_ratio=0.0, both_sides=True):
     best = None
     best_overlap = 0.0
     want = max(end - start, 0.0)
@@ -399,8 +410,11 @@ def _subtitle_at(timeline, start, end, reuse_min_ratio=0.0):
             have = max(clip.timeline_end - clip.timeline_start, 0.0)
             if want <= 0 or have <= 0:
                 continue
-            if (overlap / want < reuse_min_ratio
-                    or overlap / have < reuse_min_ratio):
+            # AI の枠がその既存テロップに収まっているか (常に見る)
+            if overlap / want < reuse_min_ratio:
+                continue
+            # 既存テロップが AI の枠に収まっているか (本文を書き換えるときだけ)
+            if both_sides and overlap / have < reuse_min_ratio:
                 continue
         best = clip
         best_overlap = overlap

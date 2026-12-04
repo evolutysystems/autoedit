@@ -132,6 +132,18 @@ ACTION_SHIFT = "shift"        # 時刻をずらした
 ACTION_WRAP = "wrap"          # 折り返した / 詰めた
 ACTION_REFETCH = "refetch"    # 素材を取り直した
 
+# 利用者の指示の判定 (ver16 resolve1 §4.3)
+REQUEST_EDIT = "edit"
+REQUEST_QUESTION = "question"
+REQUEST_UNRELATED = "unrelated"
+REQUEST_VERDICTS = (REQUEST_EDIT, REQUEST_QUESTION, REQUEST_UNRELATED)
+
+# 「必ず残す区間」の規則をどう変えるか (形 B / §5.3)
+KEEP_OFF = "off"
+KEEP_DROP_KINDS = "drop_kinds"
+KEEP_ONLY_KINDS = "only_kinds"
+KEEP_ACTIONS = (KEEP_OFF, KEEP_DROP_KINDS, KEEP_ONLY_KINDS)
+
 
 # 記録 1 件。where は "scenes[2].role" のような位置、detail は数値や列挙値だけ。
 def note(check, where, action, detail=""):
@@ -504,12 +516,18 @@ def _editing_of(value, target):
 
 def _generated_of(value):
     generated = value if isinstance(value, dict) else {}
-
-    return {
+    out = {
         "provider": _text(generated.get("provider")),
         "model": _text(generated.get("model")),
         "at": _text(generated.get("at")),
     }
+    # 利用者が実行前に入力した指示 (ver16 resolve1 §7.1)。
+    # 「なぜこの構成なのか」を後から読めるように控えるだけで、検証には使わない。
+    request = _text(generated.get("user_request"))
+    if request:
+        out["user_request"] = request
+
+    return out
 
 
 def _scene_id(value, index):
@@ -1000,6 +1018,198 @@ def scene_eval_schema(candidate_count=0, max_reason_chars=DEFAULT_MAX_REASON_CHA
     }, ("candidate_index", "start", "end", "scores", "summary", "reason"))
 
     return _obj({"scenes": _array(scene)}, ("scenes",))
+
+
+# 利用者が実行前に入力した指示の判定 (ver16 resolve1 §4.3) の期待する応答。
+#
+# **スキーマは指示の内容で変えない** (前置きと同じくキャッシュの前方一致に含まれる)。
+# 変えられる設定の一覧は payload の settable で見せる。
+def user_request_schema(max_reason_chars=DEFAULT_MAX_REASON_CHARS, max_rule_chars=120):
+    reason = {"type": "string", "maxLength": int(max_reason_chars or 0) or 60}
+    rule = {"type": "string", "maxLength": int(max_rule_chars or 0) or 120}
+    keep = _obj({
+        "action": {"type": "string"},
+        "kinds": _array({"type": "string"}),
+    }, ("action",))
+    setting = _obj({
+        "key": {"type": "string"},
+        # 値は真偽・数値・文字列・文字列の配列を取る (設定の鍵によって違う)。
+        # 構造化出力は oneOf を許さないため文字列で受け、user_request 側で型を当てる。
+        "value": {"type": "string"},
+        "why": reason,
+    }, ("key", "value"))
+
+    return _obj({
+        "verdict": {"type": "string"},
+        "reason": reason,
+        "text_rules": _array(rule),
+        "keep": keep,
+        "settings": _array(setting),
+    }, ("verdict", "reason"))
+
+
+# 判定の応答を正規化する。返り値は (判定の辞書, 記録)。
+#
+# verdict が edit 以外のときは指示を一切読まない (拒否なので中身は要らない)。
+# text_rules は件数と長さで切り、keep は決まった語だけを通す。
+# settings は**鍵の検査を user_request.py が行う** (許可リストを持つのがあちら)。
+def normalize_user_request(payload, max_rules=5, max_reason_chars=DEFAULT_MAX_REASON_CHARS,
+                           max_rule_chars=120, keep_kinds=()):
+    notes = []
+    data = payload if isinstance(payload, dict) else {}
+    verdict = str(data.get("verdict", "") or "").strip().lower()
+    if verdict not in REQUEST_VERDICTS:
+        notes.append(note("U1", "verdict", ACTION_DROP, verdict or "empty"))
+        verdict = REQUEST_UNRELATED
+    limit = int(max_reason_chars or 0) or 60
+    reason = str(data.get("reason", "") or "")[:limit]
+
+    out = {"verdict": verdict, "reason": reason, "text_rules": [], "keep": None,
+           "settings": []}
+    if verdict != REQUEST_EDIT:
+        return out, notes
+
+    rule_limit = int(max_rule_chars or 0) or 120
+    for index, raw in enumerate(data.get("text_rules") or []):
+        where = "text_rules[{0}]".format(index)
+        text = str(raw or "").strip()
+        if not text:
+            notes.append(note("U2", where, ACTION_DROP, "empty"))
+            continue
+        if len(out["text_rules"]) >= max(int(max_rules or 0), 0):
+            notes.append(note("U2", where, ACTION_DROP, "max_rules"))
+            continue
+        if len(text) > rule_limit:
+            text = text[:rule_limit]
+            notes.append(note("U2", where, ACTION_CUT, "length"))
+        out["text_rules"].append(text)
+
+    keep = data.get("keep")
+    if isinstance(keep, dict):
+        action = str(keep.get("action", "") or "").strip().lower()
+        allowed = {str(k) for k in (keep_kinds or [])}
+        kinds = []
+        for raw in keep.get("kinds") or []:
+            kind = str(raw or "").strip().lower()
+            if not kind or (allowed and kind not in allowed) or kind in kinds:
+                notes.append(note("U3", "keep.kinds", ACTION_DROP, kind or "empty"))
+                continue
+            kinds.append(kind)
+        if action == KEEP_OFF:
+            out["keep"] = {"action": KEEP_OFF, "kinds": []}
+        elif action in (KEEP_DROP_KINDS, KEEP_ONLY_KINDS) and kinds:
+            out["keep"] = {"action": action, "kinds": kinds}
+        elif action:
+            notes.append(note("U3", "keep.action", ACTION_DROP, action))
+
+    for index, raw in enumerate(data.get("settings") or []):
+        where = "settings[{0}]".format(index)
+        if not isinstance(raw, dict):
+            notes.append(note("U4", where, ACTION_DROP, "type"))
+            continue
+        key = str(raw.get("key", "") or "").strip()
+        if not key:
+            notes.append(note("U4", where, ACTION_DROP, "key"))
+            continue
+        out["settings"].append({"key": key, "value": raw.get("value"),
+                                "why": str(raw.get("why", "") or "")[:limit]})
+
+    return out, notes
+
+
+# ゲーム名からジャンルを当てる (ver15 resolve1 §4.3) の期待する応答。
+def classify_genre_schema():
+    return _obj({"genre": {"type": "string"}, "confidence": _num(0, 1)},
+                ("genre", "confidence"))
+
+
+# ジャンルの応答を正規化する。選択肢の外・unknown は None。
+#
+# 確信度の下限は archive/category.py 側で見る (設定値を持つのがあちら)。
+def normalize_genre(payload, choices=()):
+    data = payload if isinstance(payload, dict) else {}
+    genre = str(data.get("genre", "") or "").strip().lower()
+    if choices and genre not in {str(c) for c in choices}:
+        return None
+    confidence = _number(data.get("confidence"))
+    confidence = 1.0 if confidence is None else max(min(float(confidence), 1.0), 0.0)
+
+    return {"genre": genre, "confidence": round(confidence, 3)}
+
+
+# 映像イベント検出 (ver15 resolve1 §6.3.3) の期待する応答。
+#
+# **スキーマはジャンルごとに変えない** (前置きと同じくキャッシュの前方一致に含まれる)。
+# 拾う種類は payload の event_kinds で見せ、ここでは文字列として受ける。
+def event_scan_schema(max_reason_chars=DEFAULT_MAX_REASON_CHARS):
+    why_schema = {"type": "string", "maxLength": int(max_reason_chars or 0) or 60}
+    event = _obj({
+        "kind": {"type": "string"},
+        "at": _num(0),
+        "start": _num(0),
+        "end": _num(0),
+        "confidence": _num(0, 1),
+        "why": why_schema,
+    }, ("kind", "at", "confidence"))
+
+    return _obj({"events": _array(event)}, ("events",))
+
+
+# 映像イベントの応答を正規化する。返り値は (出来事の一覧, 記録)。
+#
+# 区間 [chunk_start, chunk_end] の外と、確信度の足りないものは捨てる
+# (AI に新しい時刻を作らせない / normalize_scan と同じ規約)。
+# kinds を渡すと、その種類以外を落とす (ジャンルで決めた種類だけを受ける)。
+def normalize_events(payload, chunk_start, chunk_end, min_confidence=0.0, kinds=None,
+                     max_reason_chars=DEFAULT_MAX_REASON_CHARS):
+    notes = []
+    raw_events = (payload or {}).get("events") if isinstance(payload, dict) else None
+    if not isinstance(raw_events, list):
+        raise AiPlanError(tr("映像イベントの応答に events がありません。"))
+
+    low = float(chunk_start)
+    high = float(chunk_end)
+    allowed = {str(k) for k in (kinds or [])}
+    events = []
+    for index, raw in enumerate(raw_events):
+        where = "events[{0}]".format(index)
+        if not isinstance(raw, dict):
+            notes.append(note("E1", where, ACTION_DROP, "type"))
+            continue
+        kind = str(raw.get("kind", "") or "").strip().lower()
+        if not kind or (allowed and kind not in allowed):
+            notes.append(note("E1", where, ACTION_DROP, "kind"))
+            continue
+        at = _number(raw.get("at"))
+        if at is None:
+            notes.append(note("E1", where, ACTION_DROP, "at"))
+            continue
+        at = float(at)
+        if at < low or at > high:
+            notes.append(note("E2", where, ACTION_DROP, "range"))
+            continue
+        confidence = _number(raw.get("confidence"))
+        confidence = 1.0 if confidence is None else max(min(float(confidence), 1.0), 0.0)
+        if confidence < float(min_confidence or 0.0):
+            notes.append(note("E3", where, ACTION_DROP, "confidence"))
+            continue
+        start = _number(raw.get("start"))
+        end = _number(raw.get("end"))
+        start = at if start is None else max(min(float(start), high), low)
+        end = at if end is None else max(min(float(end), high), low)
+        if end < start:
+            start, end = end, start
+        why = str(raw.get("why", "") or "")
+        limit = int(max_reason_chars or 0) or 60
+        if len(why) > limit:
+            why = why[:limit]
+            notes.append(note("E4", where, ACTION_CUT, "why"))
+        events.append({"kind": kind, "at": _round_sec(at), "start": _round_sec(start),
+                       "end": _round_sec(end), "confidence": round(confidence, 3),
+                       "why": why})
+    events.sort(key=lambda e: e["at"])
+
+    return events, notes
 
 
 # 採点スイープ (§4.4) の期待する応答。

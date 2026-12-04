@@ -31,7 +31,7 @@ class AnalysisBundle:
 
     def __init__(self, source=None, cells=None, curve=None, candidates=None,
                  transcript=None, comments=None, profile=None, moments=None,
-                 kept_ratio=1.0):
+                 kept_ratio=1.0, keeps=None, category=None, request=None):
         self.source = dict(source or {})
         self.cells = list(cells or [])
         self.curve = list(curve or [])
@@ -52,6 +52,42 @@ class AnalysisBundle:
                                   ai_config.MIN_KEPT_RATIO)
         except (TypeError, ValueError):
             self.kept_ratio = 1.0
+        # カテゴリー規則の保護区間 (ver15 resolve1 §7.4)。
+        # 構成へ「ここは必ず残る」と伝え、検証が切らせないために持つ。
+        self.keeps = list(keeps or [])
+        # カテゴリーの控え (ゲーム名・ジャンル)。レビューの読み物へ出す
+        self.category = dict(category or {})
+        # 利用者が実行前に入力した指示 (ver16 resolve1 §5.2)。
+        # ai/user_request.Directive か None。**None なら payload は従来と同一**。
+        self.request = request
+
+    # 保護区間を AI の payload 用へ整える (ver15 resolve1 §7.4)
+    # 送るのは時刻と種類だけ。点や由来は送らない (判断材料にはしない)。
+    def keep_payload(self):
+        out = []
+        for item in self.keeps:
+            if not isinstance(item, dict):
+                continue
+            start = round(float(item.get("start", 0.0) or 0.0), 1)
+            end = round(float(item.get("end", 0.0) or 0.0), 1)
+            if end <= start:
+                continue
+            out.append({"start": start, "end": end,
+                        "kinds": [str(k) for k in (item.get("kinds") or [])]})
+
+        return out
+
+    # 利用者の指示を payload 用へ整える (ver16 resolve1 §5.2)。
+    # 指示が無ければ None を返し、呼び出し側は鍵そのものを入れない。
+    def request_payload(self):
+        if self.request is None:
+            return None
+        try:
+            payload = self.request.payload()
+        except AttributeError:
+            return None
+
+        return payload or None
 
     @property
     def duration_sec(self):
@@ -96,14 +132,19 @@ def analysis_settings(settings):
 # source   : {"video_id","title","game","width","height","fps"} (分かるものだけ)
 # comments : comment_source.normalize_comments 済みのコメント
 # transcript: transcribe_candidates の戻り値 (無ければ空)
+# request  : ai/user_request.Directive (実行前に受け取った利用者の指示 / ver16)
 def build(analysis, settings, source=None, comments=None, transcript=None,
-          profile=None, cells=None):
+          profile=None, cells=None, request=None):
     data = analysis if isinstance(analysis, dict) else {}
     cfg = ai_config.ai_config(settings)
     duration = float(data.get("duration", 0.0) or 0.0)
 
     info = dict(source or {})
     info["duration_sec"] = round(duration, 1)
+    # カテゴリー (ver15 resolve1 §3.2)。source に無ければ解析の控えから補う。
+    category = data.get("category") or {}
+    if not info.get("game") and category.get("game"):
+        info["game"] = str(category["game"])
     candidates = _candidates_of(data.get("clips"), cfg["candidates"])
 
     bundle = AnalysisBundle(
@@ -117,10 +158,17 @@ def build(analysis, settings, source=None, comments=None, transcript=None,
         comments=comments,
         profile=profile,
         moments=data.get("moments"),
-        kept_ratio=data.get("kept_ratio", 1.0))
-    _logger.info("AnalysisBundle: 候補 %d 件 / 窓 %d 件 / 文字起こし %d 件 / コメント %d 件 / AI の山 %d 件 / 残存率 %.2f",
+        kept_ratio=data.get("kept_ratio", 1.0),
+        # カテゴリー規則の保護区間とカテゴリーの控え (ver15 resolve1 §7.4 / §3.3)
+        keeps=data.get("keeps"),
+        category=data.get("category"),
+        # 利用者が実行前に入力した指示 (ver16 resolve1 §5.2)
+        request=request)
+    _logger.info("AnalysisBundle: 候補 %d 件 / 窓 %d 件 / 文字起こし %d 件 / コメント %d 件"
+                 " / AI の山 %d 件 / 保護区間 %d 件 / 残存率 %.2f",
                  len(bundle.candidates), len(bundle.curve), len(bundle.transcript),
-                 len(bundle.comments), len(bundle.moments), bundle.kept_ratio)
+                 len(bundle.comments), len(bundle.moments), len(bundle.keeps),
+                 bundle.kept_ratio)
 
     return bundle
 
@@ -335,6 +383,11 @@ def for_prompt(bundle, settings, indexes=None):
 
     payload["candidates"] = [
         _candidate_payload(bundle, item, cfg, budget) for item in chosen]
+    # 利用者の指示 (ver16 resolve1 §5.2)。**無ければ鍵そのものを入れない**
+    # (指示が無い実行の payload は従来と 1 バイトも変わらない)。
+    request = bundle.request_payload() if hasattr(bundle, "request_payload") else None
+    if request:
+        payload["user_request"] = request
 
     return payload
 

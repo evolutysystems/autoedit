@@ -19,7 +19,8 @@ _logger = get_logger(__name__)
 
 # 文面の版。**文面を変えたら必ず上げる** (上げると再確認になる / §5.5)。
 # 2 … 採点スイープ (配信全体の静止画) の行を足した (resolve2.md §10 / resolve3.md §0-5)
-CURRENT_VERSION = 2
+# 3 … 利用者が実行前に入力する編集の指示文の行を足した (ver16 resolve1 §7.4)
+CURRENT_VERSION = 3
 
 
 # まだ同意を取っていない (または文面が新しくなった) か。
@@ -63,6 +64,10 @@ def text(settings):
     cfg = ai_config.ai_config(settings)
     sends = [tr("数値の解析結果 (音量・無音率・コメント数・既存の採点)"),
              tr("配信のタイトルとゲーム名")]
+    # 実行前に入力する指示文 (ver16 resolve1 §7.4)。
+    # 機能を切っていれば送らないため、そのときは行を出さない。
+    if cfg["request"].get("enabled", True):
+        sends.append(tr("実行前に入力した編集の指示文"))
     if cfg["privacy"].get("include_transcript", True):
         sends.append(tr("切り抜き候補の区間の文字起こし"))
     if cfg["privacy"].get("include_comment_user"):

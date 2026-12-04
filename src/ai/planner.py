@@ -103,7 +103,10 @@ def _ask_video_plan(bundle, scenes, provider, settings, target, limits, report):
 
 
 def _plan_payload(bundle, scenes, limits, target, roles=()):
-    return {
+    # 保護区間 (ver15 resolve1 §7.4)。「ここは必ず残る」ことを構成へ伝える。
+    # **前置きは変えない** (キャッシュの前方一致を壊さないため / §6.4)。
+    keeps = bundle.keep_payload() if hasattr(bundle, "keep_payload") else []
+    payload = {
         "source": {"video_id": str(bundle.source.get("video_id", "") or ""),
                    "title": str(bundle.source.get("title", "") or ""),
                    "game": str(bundle.source.get("game", "") or ""),
@@ -115,6 +118,14 @@ def _plan_payload(bundle, scenes, limits, target, roles=()):
         "profile": bundle.profile,
         "scenes": [_scene_payload(bundle, scene) for scene in scenes],
     }
+    if keeps:
+        payload["keep_ranges"] = keeps
+    # 利用者の指示 (ver16 resolve1 §5.2)。無ければ鍵を入れない
+    request = bundle.request_payload() if hasattr(bundle, "request_payload") else None
+    if request:
+        payload["user_request"] = request
+
+    return payload
 
 
 def _scene_payload(bundle, scene):
@@ -281,7 +292,7 @@ def _edit_payload(bundle, scenes, video_plan, target):
                                          section.get("end")),
         })
 
-    return {
+    payload = {
         "source": {"video_id": str(bundle.source.get("video_id", "") or ""),
                    "duration_sec": bundle.duration_sec},
         "target": target,
@@ -290,6 +301,12 @@ def _edit_payload(bundle, scenes, video_plan, target):
                        "direction": video_plan.get("direction", {})},
         "sections": sections,
     }
+    # 利用者の指示 (ver16 resolve1 §5.2)。無ければ鍵を入れない
+    request = bundle.request_payload() if hasattr(bundle, "request_payload") else None
+    if request:
+        payload["user_request"] = request
+
+    return payload
 
 
 # モデルの応答から EditPlan を組む。project は**こちらで埋める** (§9.1)。
@@ -308,8 +325,20 @@ def _merge_edit_plan(result, bundle, settings, target, model=""):
         plan["editing"].update({key: value for key, value in editing.items()
                                 if key in plan["editing"]})
     plan["notes"] = str(data.get("notes", "") or "")
+    _remember_request(plan, bundle)
     if not plan["scenes"]:
         return None
+
+    return plan
+
+
+# 利用者が実行前に入力した指示の原文を plan へ控える (ver16 resolve1 §7.1)。
+# 検証には使わない。「なぜこの構成なのか」を後から読めるようにするだけ。
+def _remember_request(plan, bundle):
+    request = getattr(bundle, "request", None)
+    text = str(getattr(request, "text", "") or "") if request is not None else ""
+    if text:
+        plan.setdefault("generated", {})["user_request"] = text
 
     return plan
 
@@ -333,6 +362,8 @@ def fallback_edit_plan(bundle, scenes, video_plan, settings, target):
          "reason": str(section.get("reason", "") or "")}
         for position, section in enumerate(video_plan.get("sections") or [])]
     plan["notes"] = str(video_plan.get("concept", "") or "")
+
+    _remember_request(plan, bundle)
 
     return plan
 

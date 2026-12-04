@@ -86,12 +86,16 @@ def write_html(content, dest):
 # checks    : 機械の測定結果 (§12.2)
 # notes     : plan_validator / plan_applier の記録 (適用できなかった指示)
 # images    : [{"data_base64","media_type","caption"}] (無ければ参考画像を出さない)
+# keeps : カテゴリー規則の保護区間 (ver15 resolve1 §7.4)。
+#         「なぜ尺が伸びたのか」が後から分かるように表紙へ出す。
+# request: 利用者が実行前に入力した指示 (ai/user_request.Directive / ver16 §7.2)
 def build_html(plan, video_plan=None, scenes=None, issues=None, checks=None,
                notes=None, images=None, settings=None, source=None,
-               generated_at=""):
+               generated_at="", keeps=None, category=None, request=None):
     parts = ["<html><head><meta charset=\"utf-8\"><style>", _CSS,
              "</style></head><body>"]
-    parts.append(_cover(plan, source, generated_at))
+    parts.append(_cover(plan, source, generated_at, keeps=keeps, category=category,
+                        request=request))
     parts.append(_overview(issues, video_plan))
     parts.append(_sections_table(plan, video_plan))
     parts.append(_scenes_table(scenes))
@@ -106,9 +110,44 @@ def build_html(plan, video_plan=None, scenes=None, issues=None, checks=None,
     return "".join(part for part in parts if part)
 
 
+# 利用者の指示の要約。無ければ "-"
+def _request_summary(request):
+    if request is None:
+        return "-"
+    text = _text(getattr(request, "text", ""))
+    if not text:
+        return "-"
+    note = ""
+    try:
+        note = request.summary()
+    except Exception:  # noqa: BLE001 (読み物の 1 行で落とさない)
+        note = ""
+
+    return "「{0}」{1}".format(text, " (" + note + ")" if note else "")
+
+
+# 保護区間の要約 ("race / 17 件 / 合計 1240 秒")。無ければ "-"
+def _keep_summary(keeps, category):
+    items = [item for item in (keeps or []) if isinstance(item, dict)]
+    genre = _text((category or {}).get("genre"))
+    if not items:
+        return "なし ({0})".format(genre) if genre else "-"
+    total = sum(max(float(item.get("end", 0.0)) - float(item.get("start", 0.0)), 0.0)
+                for item in items)
+    kinds = []
+    for item in items:
+        for kind in (item.get("labels") or item.get("kinds") or []):
+            if kind not in kinds:
+                kinds.append(str(kind))
+
+    return "{0}{1} 件 / 合計 {2:.0f} 秒{3}".format(
+        genre + " / " if genre else "", len(items), total,
+        " (" + " ".join(kinds) + ")" if kinds else "")
+
+
 # ---- 表紙 ----------------------------------------------------------------
 
-def _cover(plan, source, generated_at):
+def _cover(plan, source, generated_at, keeps=None, category=None, request=None):
     project = (plan or {}).get("project") or {}
     generated = (plan or {}).get("generated") or {}
     info = source or {}
@@ -117,7 +156,12 @@ def _cover(plan, source, generated_at):
     rows = [
         ("元の配信", _text(info.get("title")) or _text(project.get("source", {}).get(
             "video_id")) or "(不明)"),
-        ("ゲーム", _text(info.get("game")) or "-"),
+        ("ゲーム", _text(info.get("game"))
+            or _text((category or {}).get("game")) or "-"),
+        # カテゴリー由来の保護区間 (ver15 resolve1 §7.4)
+        ("保護区間", _keep_summary(keeps, category)),
+        # 利用者が実行前に入力した指示 (ver16 resolve1 §7.2)
+        ("AI への指示", _request_summary(request)),
         ("出力先", _text(project.get("target"))),
         ("シーン", "{0} 件 / 合計 {1:.1f} 秒".format(
             len((plan or {}).get("scenes") or []), total)),

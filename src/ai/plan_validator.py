@@ -120,8 +120,10 @@ class Materials:
 #
 # duration_sec は元 VOD の尺。0 のときは plan の値を使い、どちらも無ければ V7 を飛ばす。
 # materials を渡すと素材の有無を見る (V8)。exists はファイルの実在確認 (テストで差し替える)。
+# keeps: カテゴリー規則の保護区間 [{"start","end",…}] (ver15 resolve1 §7.4)。
+#        シーンが保護区間を部分的に切っているときは覆う側へ広げる。
 def validate(plan, duration_sec=0.0, settings=None, target=None, materials=None,
-             exists=None, kept_ratio=1.0):
+             exists=None, kept_ratio=1.0, keeps=None):
     cfg = ai_config.ai_config(settings)
     limits = _limits(settings, cfg, plan, target, kept_ratio=kept_ratio)
     normalized, notes = schema.normalize(plan, target=target,
@@ -136,7 +138,8 @@ def validate(plan, duration_sec=0.0, settings=None, target=None, materials=None,
     if duration > 0:
         normalized["project"]["duration_sec"] = round(duration, 3)
 
-    scenes = _check_scenes(normalized["scenes"], duration, limits, holder, report)
+    scenes = _check_scenes(normalized["scenes"], duration, limits, holder, report,
+                           keeps=keeps)
     if not scenes:
         raise AiPlanError(tr("EditPlan に使えるシーンがありません。"))
     scenes = _fit_duration(scenes, limits, report)
@@ -157,12 +160,22 @@ def validate(plan, duration_sec=0.0, settings=None, target=None, materials=None,
 
 # ---- シーン (V6〜V10) ----------------------------------------------------
 
-def _check_scenes(scenes, duration, limits, materials, report):
+def _check_scenes(scenes, duration, limits, materials, report, keeps=None):
+    protect = _protect_pairs(keeps)
     kept = []
     for index, scene in enumerate(scenes):
         where = "scenes[{0}]".format(index)
         start = scene["source_start"]
         end = scene["source_end"]
+
+        # V16 保護区間を部分的に切っていたら覆う側へ広げる (ver15 resolve1 §7.4)。
+        # 「必ず残す」と決めた区間の途中でシーンを切ると、適用段で弾かれて
+        # 「適用できませんでした」が増えるだけなので、作る前に直す。
+        if protect:
+            start, end, widened = _cover_protect(start, end, protect, duration)
+            if widened:
+                report.add("V16", where, schema.ACTION_WRAP,
+                           "{0:.1f}-{1:.1f}".format(start, end))
 
         # V6 start < end
         if end <= start:
@@ -198,6 +211,41 @@ def _check_scenes(scenes, duration, limits, materials, report):
         kept.append(scene)
 
     return kept
+
+
+# 保護区間を (start, end) の対へ直す (辞書でも対でも受ける)
+def _protect_pairs(keeps):
+    pairs = []
+    for item in keeps or []:
+        try:
+            if isinstance(item, dict):
+                start, end = float(item.get("start", 0.0)), float(item.get("end", 0.0))
+            else:
+                start, end = float(item[0]), float(item[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if end > start:
+            pairs.append((start, end))
+
+    return pairs
+
+
+# シーンが保護区間へ少しでも掛かっているなら、その保護区間を覆うまで広げる。
+# 掛かっていない保護区間は無視する (シーンを勝手に増やさない)。
+# 戻り値: (start, end, 広げたか)
+def _cover_protect(start, end, protect, duration):
+    new_start, new_end = float(start), float(end)
+    for p_start, p_end in protect:
+        if p_end <= new_start or p_start >= new_end:
+            continue            # 掛かっていない
+        new_start = min(new_start, p_start)
+        new_end = max(new_end, p_end)
+    if duration > 0:
+        new_start = max(new_start, 0.0)
+        new_end = min(new_end, duration)
+    widened = (new_start < float(start) - 1e-6) or (new_end > float(end) + 1e-6)
+
+    return new_start, new_end, widened
 
 
 # V10 合計尺と本数を上限へ収める。後ろの body から削り、山と入りは残す。

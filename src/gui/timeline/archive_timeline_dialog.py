@@ -36,6 +36,7 @@ from ...exceptions import DiskSpaceError, PipelineCancelled
 from ...i18n import tr
 from ...modules import ffmpeg_runner
 from ...archive import config as archive_config
+from ...archive import keep_events as archive_keep
 from ...archive import timeline_builder as archive_timeline
 from ...export import resolve_export
 from ...services import config as services_config
@@ -60,6 +61,21 @@ _DOCK_AREAS = {
 # 秒を "H:MM:SS" 表記へ (クリップバーの区間表示用)。
 # 追加ダイアログと同じ表記にするため実装を 1 つに寄せる (ver3 resolve13 §5.3)。
 _fmt = format_hms
+
+# 保護区間の印 (ver15 resolve1 §7.5)。
+# カテゴリー規則で「必ず残す」と決めた区間を含むセクションの見出しへ付ける。
+# 種類は 3 つまで出す (見出しが長くなりすぎないように)。
+_KEEP_MARK = "🛡"
+
+
+def _keep_mark(row):
+    if not (row or {}).get("keep"):
+        return ""
+    labels = [archive_keep.label_of(kind) for kind in (row.get("keep_labels") or [])]
+    if not labels:
+        return "  " + _KEEP_MARK
+
+    return "  {0} {1}".format(_KEEP_MARK, " ".join(labels[:3]))
 
 # 準備データと素材の控えを vod_start で突き合わせるときの許容 (秒)。
 # どちらも同じ値を書き写したものなので、丸めの差だけを見逃せばよい。
@@ -386,11 +402,16 @@ class ArchiveTimelineDialog(TimelineEditorDialog):
                          "start": float(entry.get("vod_start", 0.0)),
                          "end": float(entry.get("vod_end", 0.0)),
                          "score": float(entry.get("score", 0.0)),
+                         # カテゴリー規則で必ず残す区間を含むか (ver15 resolve1 §7.5)
+                         "keep": bool(entry.get("keep")),
+                         "keep_labels": [str(label) for label
+                                         in (entry.get("keep_labels") or [])],
                          "timeline_start": span[0]})
         rows.sort(key=lambda r: r["timeline_start"])
         return rows
 
     # 採点グラフへ渡すマーカ情報
+    # (保護区間の印は見出し側に出す / ver15 resolve1 §7.5)
     def _clips_meta(self):
         return [{"index": row["index"], "start": row["start"],
                  "end": row["end"], "score": row["score"]}
@@ -406,7 +427,8 @@ class ArchiveTimelineDialog(TimelineEditorDialog):
                 self.clip_combo.addItem(
                     tr("clip{index}  {start}→{end}  点{score:.1f}",
                        index=row["index"], start=_fmt(row["start"]),
-                       end=_fmt(row["end"]), score=row["score"]),
+                       end=_fmt(row["end"]), score=row["score"])
+                    + _keep_mark(row),
                     row["index"])
         finally:
             self.clip_combo.blockSignals(False)

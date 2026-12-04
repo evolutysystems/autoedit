@@ -287,6 +287,9 @@ def _copy_section(clip):
     copied = dict(clip)
     copied["labels"] = list(clip.get("labels") or [])
     copied["marker"] = bool(clip.get("marker"))
+    # カテゴリー由来の保護区間 (ver15 resolve1 §7.1)。マーカーとは由来が違うため別に持つ
+    copied["keep"] = bool(clip.get("keep"))
+    copied["keep_labels"] = list(clip.get("keep_labels") or [])
     return copied
 
 
@@ -314,6 +317,12 @@ def _merge_time_sections(clips):
             for label in (c.get("labels") or []):
                 if label not in cur["labels"]:
                     cur["labels"].append(label)
+            # 保護区間の印も同じ規約で引き継ぐ (ver15 resolve1 §7.1)
+            cur["keep"] = bool(cur.get("keep")) or bool(c.get("keep"))
+            cur.setdefault("keep_labels", [])
+            for label in (c.get("keep_labels") or []):
+                if label not in cur["keep_labels"]:
+                    cur["keep_labels"].append(label)
         else:
             merged.append(_copy_section(c))
     return merged
@@ -371,21 +380,28 @@ def select_top_events(scored, top_n, clip_pad_sec, duration, forced=None,
             "marker": False, "labels": [],
         })
 
-    # 強制区間 (マーカー由来) を合流させる。パディングは付けない
+    # 強制区間 (マーカー由来 / カテゴリーの保護区間) を合流させる。パディングは付けない
     # (前後 N 分の指定そのものが余白のため / resolve16 §5.4)。
+    #
+    # kind="keep" はカテゴリー由来の保護区間 (ver15 resolve1 §7.1)。
+    # マーカーと由来が違う (= 無音カットも掛けない) ため、印を分けて運ぶ。
     for f in (forced or []):
         fstart = max(0.0, float(f["start"]))
         fend = min(duration, float(f["end"])) if duration > 0 else float(f["end"])
         if fend <= fstart:
             continue
         best = best_window_for_range(scored, fstart, fend)
+        is_keep = str(f.get("kind", "") or "") == "keep"
+        labels = [f["label"]] if f.get("label") else []
         padded.append({
             "start": fstart, "end": fend,
             "total": round(float(best["total"]), 1) if best else 0.0,
             "emotion": float(best["emotion"]) if best else 0.0,
             "comment": float(best["comment"]) if best else 0.0,
-            "marker": True,
-            "labels": [f["label"]] if f.get("label") else [],
+            "marker": not is_keep,
+            "labels": [] if is_keep else labels,
+            "keep": is_keep,
+            "keep_labels": labels if is_keep else [],
         })
     padded.sort(key=lambda w: w["start"])
 
@@ -404,5 +420,8 @@ def select_top_events(scored, top_n, clip_pad_sec, duration, forced=None,
             # ストリームマーカー由来を含むか / そのマーカーの説明 (ver3 resolve16 §5.8)
             "marker": bool(m.get("marker")),
             "marker_labels": list(m.get("labels") or []),
+            # カテゴリーの保護区間を含むか / その種類 (ver15 resolve1 §7.1)
+            "keep": bool(m.get("keep")),
+            "keep_labels": list(m.get("keep_labels") or []),
         })
     return clips

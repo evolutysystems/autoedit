@@ -586,8 +586,10 @@ def _apply_volume_analysis(prepared_path, clip_settings, saved_db, index,
 # Timeline 経路は実カットせず _prepare_edit_points を使う。実カット後ファイルへ音声認識すると
 # 区間ごとの CFR 量子化と AAC プライミングが累積し、Timeline の軸と字幕がズレるため
 # (docs/error/20260811/resolve.md §2-3)。
-def _silence_cut(raw, clip_settings, clip_dir):
+def _silence_cut(raw, clip_settings, clip_dir, protect=None):
     ctx = PipelineContext(input_path=raw, settings=clip_settings, working_dir=clip_dir)
+    # 保護区間 (カテゴリー規則 / ver15 resolve1 §7.2)。素材内の秒で渡す
+    ctx.set_protect_ranges(protect)
     silence_cutter.run(ctx)
     return ctx.current_video_path(), ctx.keep_segments()
 
@@ -603,8 +605,15 @@ def _silence_cut(raw, clip_settings, clip_dir):
 # 戻り値: (keep_segments, items, 素材尺)
 #   keep_segments : normalized 相対の残す区間。無音カット無効時は全長 1 区間
 #   items         : [{"start","end","text","use","role","font","font_size"}]
+#
+# protect : 「無音でも必ず残す」区間 [(start, end), ...] (**素材内の秒** /
+#   ver15 resolve1 §7.2)。無音判定と和集合を取るため、この中の無音は切られない。
+#
+# vod_meta: 配信タイトル・カテゴリー {"title","game"} (ver15 resolve1 §3.4)。
+#   subtitle.initial_prompt_from_vod が true のとき、文字起こしの initial_prompt の
+#   先頭へ入る。固有名詞の誤認識を減らすための種であり、無ければ従来と同一。
 def _prepare_edit_points(normalized, clip_settings, clip_dir, profile,
-                         asr_progress_cb=None):
+                         asr_progress_cb=None, protect=None, vod_meta=None):
     # 中間物は clip_dir (= workdir 配下) に置き、write_clips の TemporaryDirectory へ
     # 後始末を任せる (_render_clips の PipelineContext と同じ扱い。cleanup は呼ばない)。
     #
@@ -616,6 +625,10 @@ def _prepare_edit_points(normalized, clip_settings, clip_dir, profile,
         progress_callback=asr_progress_cb)
     ctx.use_single_step()
     ctx.output_profile = profile
+    ctx.set_protect_ranges(protect)
+    # 配信タイトル・カテゴリーを文字起こしへ渡す (ver15 resolve1 §3.4)
+    ctx.vod_title = str((vod_meta or {}).get("title", "") or "")
+    ctx.vod_game = str((vod_meta or {}).get("game", "") or "")
     keep_segments, meta = silence_cutter.detect_edit_points(ctx)
     with stage_timer.timed("文字起こし"):
         items, _eff_cfg = subtitle_generator.recognize_for_timeline(ctx, keep_segments)
@@ -661,6 +674,28 @@ def _transcribe(prepared_path, settings, eff_cfg):
     ]
 
 
+# 保護区間を VOD 絶対秒 → 素材内の秒へ直す (ver15 resolve1 §7.2.2)
+#
+# origin は cut_origin.measure で実測した「素材の先頭に当たる VOD 時刻」。
+# 素材より前に掛かる分は切り落とし、素材の外に出る分は silence_cutter が
+# 実測の尺でクランプする (ここでは尺を測らない)。
+# keep_rules.protect_silence_cut が false のときは何も返さない (切り戻し用)。
+def _protect_for_media(protect_ranges, origin, settings):
+    if not protect_ranges:
+        return []
+    if not config.keep_rules_config(settings)["protect_silence_cut"]:
+        return []
+    base = float(origin or 0.0)
+    out = []
+    for start, end in protect_ranges:
+        local_start = max(float(start) - base, 0.0)
+        local_end = float(end) - base
+        if local_end - local_start > 0.0:
+            out.append((local_start, local_end))
+
+    return out
+
+
 # セクション 1 件を下ごしらえする (切り出し→正規化→音量解析→編集点検出→文字起こし)。
 # _prepare_clips のループ本体をそのまま切り出したもの。初回構築と、編集画面からの
 # セクション追加 (ver3 resolve13 §5.4) で同じ処理を使うために公開する。
@@ -676,10 +711,15 @@ def _transcribe(prepared_path, settings, eff_cfg):
 # comments     : comment_source.normalize_comments 済みのチャット
 #                (R4 / ver14 resolve1 §4.4)。渡すと配信者が読み上げた所を探し、
 #                テロップへコメント枠の候補を印として付ける。None なら従来と同一。
+# protect_ranges: カテゴリー規則で決まった保護区間 [(start, end), ...]
+#                (**VOD の絶対秒**)。素材内の秒へ直してから無音カットへ渡す
+#                (ver15 resolve1 §7.2.2)。None なら従来と同一。
+# vod_meta      : 配信タイトル・カテゴリー {"title","game"} (ver15 resolve1 §3.4)。
+#                 文字起こしの initial_prompt の種にする。
 def prepare_one_clip(input_path, settings, clip_settings, clip, ffmpeg_cfg, workdir,
                      use_timeline=False, progress_cb=None, saved_db=None,
                      vod_analysis=None, source_origin_sec=0.0, asr_progress_cb=None,
-                     comments=None):
+                     comments=None, protect_ranges=None, vod_meta=None):
     subtitle_cfg = clip_settings.get("subtitle", {})
     vertical_cfg = settings.get("vertical", {})
     if saved_db is None:
@@ -708,6 +748,10 @@ def prepare_one_clip(input_path, settings, clip_settings, clip, ffmpeg_cfg, work
     # (docs/request/ver13/resolve2.md §3)。測れなければ要求位置が返り、処理は止まらない。
     media_vod_start = origin + cut_origin.measure(
         input_path, clip["start"] - origin, ffmpeg_cfg)
+    # 保護区間を素材内の秒へ直す (ver15 resolve1 §7.2.2)。
+    # 素材の先頭は media_vod_start 秒に当たる (clip["start"] を使うと最大 1 GOP ずれる)。
+    # 素材の尾側のはみ出しは silence_cutter が実測の尺でクランプする。
+    protect_local = _protect_for_media(protect_ranges, media_vod_start, settings)
     # 音声解析・正規化: クリップの最初の編集として YouTube 向けラウドネスへ揃える
     # (resolve22 §5.4。スキップ/失敗時は raw がそのまま返るため分岐不要)
     #
@@ -740,12 +784,14 @@ def prepare_one_clip(input_path, settings, clip_settings, clip, ffmpeg_cfg, work
         prepared_path = ""
         keep_segments, items, normalized_duration = _prepare_edit_points(
             normalized, clip_settings, clip_dir, profile,
-            asr_progress_cb=asr_progress_cb)
+            asr_progress_cb=asr_progress_cb, protect=protect_local,
+            vod_meta=vod_meta)
     else:
         # 従来画面経路: 実カット後クリップをプレビュー・焼き込みに使う
         if progress_cb:
             progress_cb(tr("文字起こし"))
-        prepared_path, keep_segments = _silence_cut(normalized, clip_settings, clip_dir)
+        prepared_path, keep_segments = _silence_cut(normalized, clip_settings, clip_dir,
+                                                   protect=protect_local)
         profile = output_profile.resolve_output_profile(prepared_path, settings)
         eff_cfg = subtitle_generator.build_effective_subtitle_cfg(
             subtitle_cfg, vertical_cfg, profile)
@@ -781,10 +827,19 @@ def prepare_one_clip(input_path, settings, clip_settings, clip, ffmpeg_cfg, work
         # Timeline の clip_meta まで運び、保存プロジェクトにも残す。
         "marker": bool(clip.get("marker")),
         "marker_labels": list(clip.get("marker_labels") or []),
+        # カテゴリーの保護区間を含むセクションか / その種類 (ver15 resolve1 §7.5)。
+        # 編集画面で「なぜ残っているか」が分かるように clip_meta まで運ぶ。
+        "keep": bool(clip.get("keep")),
+        "keep_labels": list(clip.get("keep_labels") or []),
+        # この素材へ実際に掛けた保護区間 (素材内の秒)。無音カットを掛けなかった所
+        "protect_ranges": list(protect_local or []),
         # 素材の先頭に当たる VOD 時刻 (実測)。素材の復元情報 (archive.media の
         # vod_start) はこれを使う (docs/request/ver13/resolve2.md §3.3)。
         "media_vod_start": media_vod_start,
     }
+    if protect_local:
+        _logger.info("clip%s 保護区間 %d 件 [%s]", clip["index"], len(protect_local),
+                     " / ".join(clip.get("keep_labels") or []) or "カテゴリー規則")
     _logger.info(
         "clip%s prepare 完了 (字幕 %d 件%s)",
         clip["index"], len(items), " / 実カットなし" if use_timeline else "")
@@ -810,10 +865,18 @@ def _mark_read_aloud(items, comments, settings, keep_segments, media_vod_start,
     origin = float(media_vod_start or 0.0)
     time_map = TimeMap.from_segments(keep_segments) if keep_segments else None
 
+    # カット後の秒 → 素材内の秒 → VOD の秒。
+    # TimeMap.to_source は **(media_id, 秒) のタプル**を返す (timeline/timemap.py)。
+    # float() へ直接渡すと TypeError になり、_mark_read_aloud の except が
+    # それを握って「候補なし」にしていた (= R4 が 1 件も動かない / 20261203 R4)。
+    # カットで消えた時刻は None が返る。その語は突き合わせの対象から外す。
     def to_vod(sec):
         value = float(sec)
         if time_map is not None:
-            value = float(time_map.to_source(value))
+            mapped = time_map.to_source(value)
+            if mapped is None:
+                return None
+            value = float(mapped[1])
 
         return origin + value
 
@@ -827,6 +890,11 @@ def _mark_read_aloud(items, comments, settings, keep_segments, media_vod_start,
     if marked:
         _logger.info("clip%s 読み上げコメントの候補 %d 件 (本文を当てた %d 件 / %s)",
                      index, marked, applied, cfg["mode"])
+    else:
+        # 0 件でも必ず残す (20261203 R4)。従来は marked が 0 のとき何も出さず、
+        # 「照合して 0 件だった」と「照合そのものが落ちた」が区別できなかった。
+        _logger.info("clip%s 読み上げコメントの候補は 0 件 (チャット %d 件 / %s)",
+                     index, len(comments), cfg["mode"])
 
 
 # 全クリップを prepare する (切り出し→編集点検出/無音カット→文字起こし)。ダイアログは出さない。
@@ -842,7 +910,7 @@ def _mark_read_aloud(items, comments, settings, keep_segments, media_vod_start,
 #                  追加セクションだけ音量が違う状態を避けるのに要る。
 def _prepare_clips(input_path, settings, clip_settings, used, ffmpeg_cfg, workdir,
                    progress_cb, use_timeline=False, vod_scan=None, cancel_cb=None,
-                   comments=None):
+                   comments=None, keeps=None, vod_meta=None):
     prepared = []
     total = len(used)
     # 元設定の保存済みカット閾値 (クリップごとの音量解析が失敗した場合の戻し先)
@@ -893,7 +961,7 @@ def _prepare_clips(input_path, settings, clip_settings, used, ffmpeg_cfg, workdi
                 input_path, settings, clip_settings, clip, ffmpeg_cfg, workdir,
                 use_timeline=use_timeline, progress_cb=phase, saved_db=saved_db,
                 vod_analysis=vod_analysis, asr_progress_cb=phase_ratio,
-                comments=comments))
+                comments=comments, protect_ranges=keeps, vod_meta=vod_meta))
     return prepared, vod_analysis
 
 
@@ -1151,9 +1219,13 @@ def _write_individual(entry, out_dir, prefix, stem, ffmpeg_cfg, settings=None):
 # cancel_cb : 中止の問い合わせ (resolve3 R9-5)。True を返すと PipelineCancelled で抜ける。
 # comments: comment_source.normalize_comments 済みのチャット (R4 / ver14 resolve1 §4.4)。
 #           採点で読み込んだ配列をそのまま渡す。None なら読み上げの判定を行わない。
+# keeps: カテゴリー規則で決まった保護区間 [(start, end), ...] (**VOD の絶対秒** /
+#        ver15 resolve1 §7.2)。渡すとその区間へ無音カットを掛けない。
+#        既定 (None) では従来と完全に同一。
 def write_clips(input_path, settings, clips, progress_cb=None, result_callback=None,
                 curve=None, points=None, watermark_confirm_callback=None,
-                vod_source=None, vod_scan=None, cancel_cb=None, comments=None):
+                vod_source=None, vod_scan=None, cancel_cb=None, comments=None,
+                keeps=None, vod_meta=None):
     # ログ送信 (request1 / resolve1 §7.2 / §7.3)
     project_id = telemetry.register_project(input_path, settings)
     started_at = telemetry.export_started(project_id)
@@ -1170,7 +1242,8 @@ def write_clips(input_path, settings, clips, progress_cb=None, result_callback=N
         outputs = _write_clips(input_path, settings, clips, progress_cb, result_callback,
                                curve, points_service.watermark_required(reservation),
                                vod_source=vod_source, vod_scan=vod_scan,
-                               cancel_cb=cancel_cb, comments=comments)
+                               cancel_cb=cancel_cb, comments=comments, keeps=keeps,
+                               vod_meta=vod_meta)
     except PipelineCancelled as e:
         # 中止は異常終了ではない (resolve3 R9-5)。ポイントを戻し、キャンセルとして記録する。
         points_service.cancel(points, reservation)
@@ -1206,7 +1279,8 @@ def _log_export(project_id, settings, started_at, success, cancelled=False, erro
 
 def _write_clips(input_path, settings, clips, progress_cb=None, result_callback=None,
                  curve=None, watermark_required=False, vod_source=None,
-                 vod_scan=None, cancel_cb=None, comments=None):
+                 vod_scan=None, cancel_cb=None, comments=None, keeps=None,
+                 vod_meta=None):
     # 工程ごとの所要の計測を初期化する (§7.1)。計装なしで次回と比べられるようにする。
     stage_timer.reset()
     started_at = time.monotonic()
@@ -1237,7 +1311,7 @@ def _write_clips(input_path, settings, clips, progress_cb=None, result_callback=
         prepared, vod_analysis = _prepare_clips(
             input_path, settings, clip_settings, used, ffmpeg_cfg, workdir, progress_cb,
             use_timeline=use_timeline, vod_scan=vod_scan, cancel_cb=cancel_cb,
-            comments=comments)
+            comments=comments, keeps=keeps, vod_meta=vod_meta)
         if not prepared:
             _logger.info("準備できたクリップが0件")
             return []

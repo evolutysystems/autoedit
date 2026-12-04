@@ -5,6 +5,7 @@
 #   ・Timeline 経路の字幕が recognize_for_timeline 由来であること
 #     (= 残す区間を詰めた理想の軸。実カット後ファイルの軸ではない)
 #   ・従来画面経路 (timeline_review=false) の手順が変わっていないこと
+import copy
 import os
 import tempfile
 import unittest
@@ -190,6 +191,97 @@ class PrepareEditPointsTest(unittest.TestCase):
         self.assertEqual(keep, _KEEP)
         self.assertEqual(items, _ITEMS)
         self.assertAlmostEqual(duration, 30.0, places=6)
+
+
+# 保護区間の座標変換 (ver15 resolve1 §7.2 / §11)
+#
+# 保護区間は **VOD 絶対秒** で来るが、無音カットが見るのは素材 (normalized.mp4) の秒である。
+# 素材の 0 秒が VOD の何秒かは cut_origin.measure が測った media_vod_start であり、
+# clip["start"] ではない (切り出しは最寄りのキーフレームから始まる)。
+class ProtectRangeTest(unittest.TestCase):
+
+    # VOD 絶対秒 → 素材内の秒 (origin の引き算)
+    def test_vod_seconds_become_media_seconds(self):
+        local = clip_writer._protect_for_media([(120.0, 140.0)], 100.0, _SETTINGS)
+
+        self.assertEqual([(20.0, 40.0)], local)
+
+    # 素材の手前へ食い込む保護区間は 0 で止める (負の秒を作らない)
+    def test_before_the_material_is_clamped(self):
+        local = clip_writer._protect_for_media([(90.0, 110.0)], 100.0, _SETTINGS)
+
+        self.assertEqual([(0.0, 10.0)], local)
+
+    # 素材より完全に前の保護区間は捨てる
+    def test_fully_outside_is_dropped(self):
+        local = clip_writer._protect_for_media([(50.0, 80.0)], 100.0, _SETTINGS)
+
+        self.assertEqual([], local)
+
+    # 素材の後ろの上限は silence_cutter.clamp_ranges が実尺で丸めるため、
+    # ここでは引き算だけを行う (素材の実尺はこの時点でまだ測っていない)
+    def test_after_the_material_is_left_to_the_cutter(self):
+        local = clip_writer._protect_for_media([(200.0, 260.0)], 100.0, _SETTINGS)
+
+        self.assertEqual([(100.0, 160.0)], local)
+
+    # 設定で保護を切れる (protect_silence_cut = false → 従来の無音カット)
+    def test_can_be_turned_off(self):
+        settings = copy.deepcopy(_SETTINGS)
+        settings["archive"] = {"keep_rules": {"protect_silence_cut": False}}
+
+        self.assertEqual([], clip_writer._protect_for_media(
+            [(120.0, 140.0)], 100.0, settings))
+
+    # 保護区間が無ければ空 (従来の経路)
+    def test_without_protection_it_is_empty(self):
+        self.assertEqual([], clip_writer._protect_for_media(None, 100.0, _SETTINGS))
+        self.assertEqual([], clip_writer._protect_for_media([], 100.0, _SETTINGS))
+
+    # 編集点検出へ保護区間が渡ること (ctx.protect_ranges)
+    def test_edit_points_receive_the_protection(self):
+        seen = {}
+
+        def _detect(ctx):
+            seen["protect"] = ctx.protect_ranges
+
+            return _KEEP, _META
+
+        def _recognize(ctx, keep_segments):
+            return _ITEMS, {"enabled": True}
+
+        with tempfile.TemporaryDirectory(prefix="archive_protect_test_") as clip_dir,                 mock.patch.object(clip_writer.silence_cutter, "detect_edit_points",
+                                  side_effect=_detect),                 mock.patch.object(clip_writer.subtitle_generator,
+                                  "recognize_for_timeline", side_effect=_recognize):
+            clip_writer._prepare_edit_points(
+                "normalized.mp4", {"volume_analysis": {"last_cut_db": -31}},
+                clip_dir, _PROFILE, protect=[(20.0, 40.0)])
+
+        self.assertEqual([(20.0, 40.0)], seen["protect"])
+
+    # 配信タイトル・カテゴリーが文字起こしへ渡ること (§3.4)
+    def test_vod_meta_reaches_the_transcription(self):
+        seen = {}
+
+        def _detect(ctx):
+            seen["title"] = ctx.vod_title
+            seen["game"] = ctx.vod_game
+
+            return _KEEP, _META
+
+        def _recognize(ctx, keep_segments):
+            return _ITEMS, {"enabled": True}
+
+        with tempfile.TemporaryDirectory(prefix="archive_meta_test_") as clip_dir,                 mock.patch.object(clip_writer.silence_cutter, "detect_edit_points",
+                                  side_effect=_detect),                 mock.patch.object(clip_writer.subtitle_generator,
+                                  "recognize_for_timeline", side_effect=_recognize):
+            clip_writer._prepare_edit_points(
+                "normalized.mp4", {"volume_analysis": {"last_cut_db": -31}},
+                clip_dir, _PROFILE, vod_meta={"title": "F1 25 ランク戦",
+                                              "game": "F1 25"})
+
+        self.assertEqual("F1 25 ランク戦", seen["title"])
+        self.assertEqual("F1 25", seen["game"])
 
 
 if __name__ == "__main__":

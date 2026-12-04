@@ -80,6 +80,12 @@ class PipelineContext:
         # その回の処理専用の一時データであり cleanup() でクリアする (寿命管理)。
         self._keep_segments = None
 
+        # 「無音でも必ず残す」区間 [(start, end), ...] (入力動画の相対秒 /
+        # ver15 resolve1 §7.2)。カテゴリー規則で決まった保護区間を無音カットへ渡す。
+        # None のときは従来どおり = 無音判定だけで切る。
+        # output_profile と同じ「運ぶだけの公開属性」として持つ。
+        self.protect_ranges = None
+
         # Timeline (ver3)。編集情報の唯一のソースとして工程間を受け渡す。
         # プロジェクト JSON のパスと、認識用に作った音声 (プレビューで再利用する)
         # も同じ寿命で保持し、cleanup() で破棄する (回答 Q10: 永続化しない)。
@@ -132,6 +138,12 @@ class PipelineContext:
     # 保持中の編集点を破棄する (全処理完了時。次回実行へ持ち越さない / resolve20 §5.3)
     def clear_keep_segments(self):
         self._keep_segments = None
+
+    # 保護区間を設定する (ver15 resolve1 §7.2)
+    # 素材内の相対秒で渡すこと (VOD 絶対秒からの変換は clip_writer が行う)。
+    def set_protect_ranges(self, ranges):
+        self.protect_ranges = [(float(s), float(e)) for s, e in ranges or []
+                               if float(e) > float(s)] or None
 
     # 認識用に生成した音声ファイルのパスを取得する (プレビュー再生で再利用する / ver3 §6.4-5)
     def asr_audio_path(self):

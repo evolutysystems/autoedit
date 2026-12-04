@@ -258,6 +258,87 @@ class OriginTest(unittest.TestCase):
         self.assertNotIn("comment_candidate", track.clips[0].origin)
 
 
+class MarkReadAloudTest(unittest.TestCase):
+    """clip_writer._mark_read_aloud の時間軸の戻し (R4 / docs/error/20261203/resolve.md §6)
+
+    items の時刻は**無音カット後の軸**、チャットの offset_sec は **VOD の秒**。
+    突き合わせには「カット後の秒 → 素材内の秒 (keep_segments) → VOD の秒」の
+    2 段の戻しが要る。TimeMap.to_source は **(media_id, 秒) のタプル**を返すため、
+    float() へ直接渡すと TypeError になり、_mark_read_aloud の except が握って
+    **候補が 1 件も出ないまま処理が続いていた** (2026-12-02 の実行で
+    8 クリップ × 3 プリセット = 16 回すべて失敗)。
+    """
+
+    # 素材 20 秒のうち [0,5) と [15,20) を残す = カット後の 5.0s は素材の 15.0s
+    KEEP = [(0.0, 5.0), (15.0, 20.0)]
+    SETTINGS = {"comment_match": {"mode": "mark", "min_ratio": 0.6,
+                                  "min_chars": 8,
+                                  "window_before_sec": 180,
+                                  "window_after_sec": 20}}
+
+    def _mark(self, items, comments, keep=None, media_vod_start=1000.0):
+        from src.archive import clip_writer
+
+        clip_writer._mark_read_aloud(
+            items, comments, self.SETTINGS,
+            self.KEEP if keep is None else keep, media_vod_start, 0)
+
+        return items
+
+    # カットを跨いだ側のテロップでも候補が付く (タプルの取り違えの回帰)
+    def test_the_candidate_is_found_after_the_cut(self):
+        # カット後 5.0s = 素材 15.0s = VOD 1015.0s。チャットはその少し前。
+        items = [_item(5.0, "ームの指示無視か")]
+        comments = [_comment(1010.0, "チームの指示無視か")]
+        self._mark(items, comments)
+
+        self.assertIn("comment_candidate", items[0],
+                      "to_source のタプルを取り違えると候補が 0 件になる")
+        self.assertEqual("チームの指示無視か",
+                         items[0]["comment_candidate"]["text"])
+
+    # 窓の外のチャットは拾わない (= 時刻の戻しが本当に効いている)
+    #
+    # 戻しが壊れて「カット後の秒 + 原点」(= VOD 1005.0s) で測ると、
+    # VOD 1200.0s のチャットは窓 (前 180s / 後 20s) の外なので拾えない。
+    # 正しく素材時間へ戻せば 1015.0s になり、1200.0s はやはり窓の外。
+    # 逆に 1190.0s のチャットは正しい戻しでも窓の外である。
+    def test_a_comment_outside_the_window_is_ignored(self):
+        items = [_item(5.0, "ームの指示無視か")]
+        self._mark(items, [_comment(1200.0, "チームの指示無視か")])
+
+        self.assertNotIn("comment_candidate", items[0])
+
+    # 戻しの値そのものを確かめる (カット前後で 10 秒ぶん消えている)
+    def test_the_two_step_conversion(self):
+        from src.archive import clip_writer
+        from src.timeline.timemap import TimeMap
+
+        time_map = TimeMap.from_segments(self.KEEP)
+        self.assertEqual((None, 2.0), time_map.to_source(2.0), "カット 0 の中")
+        self.assertEqual((None, 16.0), time_map.to_source(6.0),
+                         "カット後 6.0s = 素材 16.0s (10 秒ぶん消えている)")
+        # 写せない時刻 (残す区間の外) では None が返り、to_vod も None を返す
+        self.assertIsNone(time_map.to_source(99.0))
+        self.assertTrue(hasattr(clip_writer, "_mark_read_aloud"))
+
+    # keep_segments が無い (無音カット OFF) ときは原点を足すだけ = 従来と同一
+    def test_without_keep_segments_only_the_origin_is_added(self):
+        items = [_item(5.0, "ームの指示無視か")]
+        self._mark(items, [_comment(1004.0, "チームの指示無視か")], keep=[])
+
+        self.assertIn("comment_candidate", items[0])
+
+    # 写せない時刻のテロップが混ざっても落ちない (None を飛ばす)
+    def test_an_unmappable_item_is_skipped(self):
+        items = [_item(99.0, "のせられない時刻のテロップ"),
+                 _item(5.0, "ームの指示無視か")]
+        self._mark(items, [_comment(1010.0, "チームの指示無視か")])
+
+        self.assertNotIn("comment_candidate", items[0])
+        self.assertIn("comment_candidate", items[1])
+
+
 class ConfigTest(unittest.TestCase):
     """設定の読み方と出荷する既定 (§7)"""
 

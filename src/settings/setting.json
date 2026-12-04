@@ -148,6 +148,11 @@
         "merge_max_pause_sec": 0.2,
         "split_max_pause_sec": 1.0,
         "split_on_phrase_boundary": true,
+        "pause_basis": "effective",
+        "carry_on_boundary_break": true,
+        "cut_break_min_removed_sec": 1.0,
+        "cut_break_min_chars": "",
+        "cut_carry_max_sec": 0.4,
         "wrap_mode": "width",
         "min_line_ratio": 0.5,
         "initial_prompt": "",
@@ -240,19 +245,15 @@
             "autosave_suffix": ".autosave.json",
             "recent_limit": 10,
             "recent": [
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056_vertical3.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056_vertical2.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056_vertical.timeline.json",
-                "C:\\Users\\evolu\\Downloads\\20261127_PhilanthropicGoldenWombatYee-fryk6D-M6jdvxpq2_portrait.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938439428_vertical2.timeline.json",
-                "C:\\Users\\evolu\\Downloads\\20261105_RelievedResilientDinosaurWutFace-fuIcXHNN5Vr2Fi1k_source.timeline.json"
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_youtube_shorts.timeline_vertical.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_tiktok.timeline_vertical.timeline.json"
             ],
             "archive_suffix": ".archive",
             "recent_archive": [
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056.ai_youtube_long.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_youtube_long.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2916963434.archive.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2910070011.archive.timeline.json"
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_youtube_shorts.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_tiktok.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056.ai_youtube_long.timeline.json"
             ],
             "keep_audio": true,
             "sidecar_tolerance_sec": 0.5,
@@ -340,7 +341,7 @@
             "archive_graph_dock_redock_when_hidden": true,
             "remember_window_geometry": true,
             "window_geometry": {
-                "archive": "AdnQywADAAAAAAYuAAAAIwAACy0AAAVuAAAGLgAAAEIAAAstAAAFbgAAAAAAAAAADXAAAAYuAAAAQgAACy0AAAVu",
+                "archive": "AdnQywADAAAAAAE2AAAAfgAABjUAAAPQAAABNgAAAJ0AAAY1AAAD0AAAAAAAAAAAB4AAAAE2AAAAnQAABjUAAAPQ",
                 "clip": "AdnQywADAAAAAAWkAAAAuAAACqMAAAUeAAAFpAAAANcAAAqjAAAFHgAAAAAAAAAADXAAAAWkAAAA1wAACqMAAAUe"
             },
             "splitter_state": {
@@ -349,12 +350,12 @@
                     "upper": "AAAA/wAAAAEAAAACAAADBgAAAwUB/////wEAAAABAA=="
                 },
                 "clip": {
-                    "main": "AAAA/wAAAAEAAAACAAAC3gAAASsB/////wEAAAACAA==",
+                    "main": "AAAA/wAAAAEAAAACAAACWQAAAbAB/////wEAAAACAA==",
                     "upper": "AAAA/wAAAAEAAAACAAACdgAAAm8B/////wEAAAABAA=="
                 }
             },
             "window_min_visible_px": 120,
-            "archive_dock_state": "AAAA/wAAAAD9AAAAAQAAAAIAAATqAAAA3PwBAAAAAfsAAAAiAGEAcgBjAGgAaQB2AGUAUwBjAG8AcgBlAEcAcgBhAHAAaAEAAAAAAAAE6gAAAG8A////AAAE6gAABBMAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
+            "archive_dock_state": "AAAA/wAAAAD9AAAAAQAAAAIAAATqAAAA3PwBAAAAAfsAAAAiAGEAcgBjAGgAaQB2AGUAUwBjAG8AcgBlAEcAcgBhAHAAaAEAAAAAAAAE6gAAAG8A////AAAE6gAAAhoAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
             "subtitle_color_swatch_width_px": 28,
             "subtitle_align_button_width_px": 56
         },
@@ -720,7 +721,254 @@
             "tag_margin_v": 20,
             "mute_intro": false,
             "match_body_level": true
+        },
+        "category": {
+            "enabled": true,
+            "use_chapters": true,
+            "default_genre": "unknown",
+            "classify_with_ai": false,
+            "classify_min_confidence": 0.7,
+            "genre_map": {
+                "fps": {
+                    "ids": [],
+                    "names": [
+                        "Apex Legends",
+                        "VALORANT",
+                        "Overwatch 2",
+                        "Fortnite",
+                        "Destiny 2",
+                        "Splatoon 3",
+                        "Rainbow Six Siege X",
+                        "Tom Clancy's Rainbow Six Siege",
+                        "Escape from Tarkov",
+                        "Delta Force",
+                        "The Finals",
+                        "Marvel Rivals",
+                        "ARC Raiders"
+                    ],
+                    "keywords": [
+                        "call of duty",
+                        "counter-strike",
+                        "counterstrike",
+                        "battlefield",
+                        "halo",
+                        "pubg",
+                        "playerunknown",
+                        "rainbow six",
+                        "titanfall",
+                        "team fortress",
+                        "doom",
+                        "far cry",
+                        "borderlands"
+                    ]
+                },
+                "race": {
+                    "ids": [
+                        "93798731"
+                    ],
+                    "names": [
+                        "Gran Turismo 7",
+                        "iRacing",
+                        "Mario Kart 8 Deluxe",
+                        "Mario Kart World",
+                        "Wreckfest",
+                        "BeamNG.drive",
+                        "Trackmania",
+                        "Rocket League"
+                    ],
+                    "keywords": [
+                        "f1 2",
+                        "f1 manager",
+                        "forza",
+                        "assetto",
+                        "need for speed",
+                        "dirt rally",
+                        "wrc",
+                        "ride ",
+                        "gran turismo",
+                        "racing",
+                        "race ",
+                        "rally",
+                        "motogp",
+                        "le mans"
+                    ]
+                },
+                "moba": {
+                    "ids": [],
+                    "names": [
+                        "League of Legends",
+                        "Dota 2",
+                        "Heroes of the Storm",
+                        "Pokémon UNITE",
+                        "Pokemon UNITE",
+                        "Smite 2",
+                        "Predecessor",
+                        "Deadlock"
+                    ],
+                    "keywords": [
+                        "league of legends",
+                        "dota",
+                        "honor of kings",
+                        "wild rift",
+                        "mobile legends"
+                    ]
+                },
+                "irl": {
+                    "ids": [],
+                    "names": [
+                        "Just Chatting",
+                        "IRL",
+                        "Travel & Outdoors",
+                        "ASMR",
+                        "Special Events",
+                        "Talk Shows & Podcasts",
+                        "Music",
+                        "Food & Drink",
+                        "Pools, Hot Tubs, and Beaches",
+                        "Science & Technology",
+                        "Sports",
+                        "Fitness & Health",
+                        "Art",
+                        "Makers & Crafting",
+                        "Software and Game Development"
+                    ],
+                    "keywords": [
+                        "chatting",
+                        "podcast",
+                        "asmr",
+                        "travel",
+                        "irl",
+                        "雑談"
+                    ]
+                }
+            }
+        },
+        "keep_rules": {
+            "enabled": true,
+            "apply_to": "ai_scan",
+            "protect_silence_cut": true,
+            "max_protect_ratio": 0.35,
+            "max_protect_sec": 180,
+            "merge_gap_sec": 5.0,
+            "reaction": {
+                "enabled": true,
+                "rise_db": 6.0,
+                "baseline_sec": 60,
+                "min_sec": 1.0,
+                "cooldown_sec": 10,
+                "max_events": 60
+            },
+            "comment_spike": {
+                "enabled": true,
+                "window_sec": 10,
+                "ratio": 3.0,
+                "min_count": 5,
+                "bonus": 15
+            },
+            "fps": {
+                "events": {
+                    "kill": [
+                        10,
+                        10
+                    ],
+                    "death": [
+                        10,
+                        10
+                    ],
+                    "reaction": [
+                        60,
+                        60
+                    ]
+                },
+                "guide": {
+                    "kill": "配信者が敵を倒した (キルログ・撃破表示・敵が倒れる)",
+                    "death": "配信者が倒された (死亡表示・リスポーン画面・観戦画面へ変わる)"
+                }
+            },
+            "race": {
+                "events": {
+                    "start": [
+                        10,
+                        10
+                    ],
+                    "goal": [
+                        10,
+                        10
+                    ],
+                    "crash": [
+                        10,
+                        10
+                    ],
+                    "danger": [
+                        10,
+                        10
+                    ],
+                    "reaction": [
+                        60,
+                        60
+                    ]
+                },
+                "guide": {
+                    "start": "レースのスタート (カウントダウン・シグナル・一斉に発進する)",
+                    "goal": "レースのゴール (チェッカーフラッグ・順位の確定・リプレイへ変わる)",
+                    "crash": "自車が壁や他車へ衝突して走行が止まる / 大きく姿勢を崩す",
+                    "danger": "接触しかけ・コースアウトしかけ・スピン後の復帰"
+                }
+            },
+            "moba": {
+                "events": {
+                    "kill": [
+                        10,
+                        10
+                    ],
+                    "death": [
+                        10,
+                        10
+                    ],
+                    "fight": [
+                        60,
+                        60
+                    ],
+                    "reaction": [
+                        60,
+                        60
+                    ]
+                },
+                "guide": {
+                    "kill": "配信者が敵チャンピオンを倒した (キル表示・敵が倒れる)",
+                    "death": "配信者が倒された (死亡表示・リスポーン待ちの画面)",
+                    "fight": "画面上で敵と交戦している (スキルの撃ち合い・集団戦)"
+                }
+            },
+            "irl": {
+                "events": {
+                    "reaction": [
+                        60,
+                        60
+                    ]
+                },
+                "guide": {}
+            },
+            "unknown": {
+                "events": {
+                    "reaction": [
+                        60,
+                        60
+                    ]
+                },
+                "guide": {}
+            },
+            "drop_kinds": [],
+            "only_kinds": []
         }
+    },
+    "comment_match": {
+        "mode": "mark",
+        "min_ratio": 0.6,
+        "apply_min_ratio": 0.85,
+        "min_chars": 8,
+        "window_before_sec": 180,
+        "window_after_sec": 20
     },
     "export": {
         "resolve": {
@@ -833,21 +1081,25 @@
             "jobs": "/api/ai/jobs"
         },
         "models": {
+            "scene_scan": "claude-sonnet-5-5",
             "scene_eval": "claude-sonnet-5-5",
             "plan": "claude-opus-5-5",
             "review": "claude-sonnet-5-5",
             "review_critic": "claude-opus-5-5",
             "profile": "claude-sonnet-5-5",
             "classify": "claude-haiku-5-5",
-            "scene_scan": "claude-sonnet-5-5"
+            "event_scan": "claude-sonnet-5-5",
+            "request": "claude-sonnet-5-5"
         },
         "effort": {
+            "scene_scan": "medium",
             "scene_eval": "medium",
             "plan": "high",
             "review": "medium",
             "profile": "medium",
             "classify": "low",
-            "scene_scan": "medium"
+            "event_scan": "medium",
+            "request": "low"
         },
         "max_output_tokens": 16000,
         "timeout_sec": 180,
@@ -882,6 +1134,7 @@
             "chunk_sec": 600
         },
         "scene_eval": {
+            "enabled": true,
             "batch_size": 8,
             "max_reason_chars": 120,
             "base_score_weight": 0.2,
@@ -906,8 +1159,7 @@
                     "standalone": 0.2,
                     "context_dependency": -0.2
                 }
-            },
-            "enabled": true
+            }
         },
         "plan": {
             "targets": [
@@ -931,14 +1183,14 @@
                 "max_scenes": 5
             },
             "subtitle_mode": "key",
-            "variants": 1,
-            "allow_reuse_scene": true,
             "subtitle": {
                 "reuse_min_ratio": 0.6,
                 "piece_gap_tolerance_sec": 0.05,
                 "min_display_sec": 0.4,
                 "max_chars_per_sec": 20
-            }
+            },
+            "variants": 1,
+            "allow_reuse_scene": true
         },
         "sounds": {
             "enabled": true,
@@ -1002,6 +1254,18 @@
                 }
             }
         },
+        "event_scan": {
+            "enabled": true,
+            "frame_interval_sec": 2,
+            "anchor_span_sec": 12,
+            "max_anchors": 14,
+            "images_per_request": 16,
+            "max_calls": 12,
+            "min_confidence": 0.6,
+            "frame_edge_px": 512,
+            "fast_decode": true,
+            "max_reason_chars": 60
+        },
         "report": {
             "enabled": true,
             "format": "pdf",
@@ -1022,9 +1286,9 @@
             "curve_window_span": 2,
             "max_comments_per_cell": 20,
             "merge_transcript_gap_sec": 1.0,
-            "cache_prefix": true,
             "merge_transcript_max_sec": 6.0,
-            "merge_transcript_max_chars": 40
+            "merge_transcript_max_chars": 40,
+            "cache_prefix": true
         },
         "learning": {
             "enabled": true,
@@ -1044,6 +1308,18 @@
         },
         "debug": {
             "dump_payloads": false
+        },
+        "request": {
+            "enabled": true,
+            "max_chars": 400,
+            "max_rules": 5,
+            "max_rejects": 3,
+            "max_reason_chars": 60,
+            "allow_settings": true,
+            "allow_persist": true,
+            "persist_default": false,
+            "allow_keep_override": true,
+            "on_error": "ignore"
         }
     },
     "ui": {

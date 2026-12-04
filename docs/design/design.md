@@ -568,6 +568,7 @@ Timeline
 | `timeline.enabled` | `true` | false で Timeline を作らず従来フローへ |
 | `silence_cut.mode` | `edit_points` | `physical` で実カット (従来フロー) |
 | `silence_cut.enabled` | `true` | false で無音カットと閾値確認をスキップ |
+| `archive.keep_rules.protect_silence_cut` | `true` | 「必ず残す区間」へ無音カットを掛けない (付録 B.8)。**保護区間を渡さない経路 (経路 A / 通常の 1 本編集) の挙動は変わらない** — `silence_cutter.build_keep_segments` は `protect` が空なら従来と同じ値を返す |
 | `subtitle.enabled` | `true` | false でテロップ工程をスキップ |
 | `subtitle.review_enabled` | `true` | 従来フローで字幕一覧画面を出すか |
 | `subtitle.engine` | `whisper` | `none` または未導入で認識をスキップ (全体は継続) |
@@ -791,6 +792,13 @@ AutoEditError
 * **テロップの本文と時刻は AI に触らせない**のが既定である
   (`ai.plan.subtitle_mode = "key"` = 見た目だけ付ける)。文字起こしは既存の処理で安定しており、
   AI に書き直させると音とズレるため (`docs/error/20261125c/resolve.md §2.5`)。
+  既存テロップを再利用するかの判定 (`plan_applier._subtitle_at`) は、
+  **本文を書き換えるモード (`full`) のときだけ AI の枠と既存テロップの両側**で
+  重なり比 (`ai.plan.subtitle.reuse_min_ratio` = 0.6) を見る。`key` は本文を
+  書き換えないため「長い既存テロップが短い AI テロップを飲む」事故が起こらず、
+  **AI の枠の側だけ**を見る (`docs/error/20261203/resolve.md §5`)。
+  両側で見ていた間は、1.0 秒の AI の枠に対し既存テロップが 1.65 秒より長いと
+  見た目の指示が落ちていた (実測 5 件のうち 3 件が落選)。
 * 適用後に `<project>.ai-base.json` を**1 回だけ**残す。
   これが無いと「人間が直したのか AI がそう作ったのか」が後から分からない。
 
@@ -829,7 +837,7 @@ src/pipeline/ai_runner.py     経路 D のオーケストレーション (run_ai
 
 | セクション | 内容 |
 |---|---|
-| `ai` | 有効/無効・同意・接続先・モデル・費用と上限・候補の選び方・文字起こし・スイープ・シーン評価・構成 (`plan`)・SE・レビュー・画像理解・レポート・**学習 (`learning`)**・プロファイル・デバッグ (全 26 キー) |
+| `ai` | 有効/無効・同意・接続先・モデル・費用と上限・候補の選び方・文字起こし・スイープ・シーン評価・構成 (`plan`)・SE・レビュー・画像理解・レポート・**学習 (`learning`)**・**映像イベント検出 (`event_scan` / B.8)**・プロファイル・デバッグ・**実行前の指示 (`request` / B.9)** (全 28 キー) |
 | `comment_match` | 配信者が読み上げたチャットをコメント枠の候補にする (B.5 R4)。全 6 キー |
 
 `comment_match` を `subtitle` の下に置かず独立させているのは、入力がチャット
@@ -843,6 +851,7 @@ src/pipeline/ai_runner.py     経路 D のオーケストレーション (run_ai
 | `ai.plan.subtitle_mode` | `key` | `full` で本文も AI、`none` でテロップに触らない |
 | `ai.scan.ai_weight` | — | 0 なら採点は従来と完全に同一 |
 | `ai.learning.enabled` | — | false で差分を記録しない |
+| `ai.event_scan.enabled` | `true` | false で映像イベント検出を行わない (B.8)。音のリアクションだけで保護区間を作る |
 | `comment_match.mode` | `mark` | `off` で読み上げ判定をしない / `apply` で本文を差し替える |
 
 ### B.5 ver14 (2026-11-30) で足した AI 処理
@@ -878,21 +887,34 @@ AI 編集の後に編集者が手で直した 1 本を実測し、工数がテ�
 | kind に**テロップの追加・削除・役割変更が無かった**。手打ち 55 本と S1→S2 の 13 件が差分ゼロ | `subtitle_add` / `subtitle_remove` / `subtitle_role` を追加。テロップがどのトラックに載っていたか (`track_id`) も残す |
 | 保存が 2 回走ると同じ内容の差分ファイルが並ぶ | `store.latest_diff()` で直前の記録と比べ、**同内容なら書かない** (`user_note` / `hypothesis` は比較から除く) |
 
-### B.6 AI を使わなくても常時効く部分 (ver14 由来)
+### B.6 AI を使わなくても常時効く部分 (ver14 / ver15 由来)
 
-**次の 3 点は AI 処理ではない。** ver14 の解析から入れたものだが、
-`ai.enabled = false` でも経路 A / B で常に効く。本文の仕様として扱うべきもので、
-ここには「ver14 でまとめて入れた」記録として一覧だけ置く。
+**次の表の項目は AI 処理ではない。** ver14 / ver15 の解析と要望から入れたものだが、
+`ai.enabled = false` でも経路 A / B で効く。本文の仕様として扱うべきもので、
+ここには「その版でまとめて入れた」記録として一覧だけ置く。
 いずれも設定で従来挙動へ戻せる。
 
 | # | 内容 | 切り戻し |
 |---|---|---|
 | R1 | テロップ単位を決めるときの語間を、無音カットで取り除いた分を引いた**実効の間**で測る (`subtitle_generator._kept_between`)。素材時間のままだと、1 秒以上消したカット境界で `split_max_pause_sec` が必ず立ち、下限文字数を飛び越えて語の途中で切れる | `subtitle.pause_basis = "source"` |
-| R2 | 間が無いのに切る区切り (カット頭・認識セグメント境界) でも BudouX の文節境界まで戻して切る。実効の間がある区切り・文末・取り除いた無音が長い区切りでは戻さない | `subtitle.carry_on_boundary_break = false` |
+| R2 | 間が無いのに切る区切り (カット頭・認識セグメント境界) でも BudouX の文節境界まで戻して切る。実効の間がある区切り・文末・取り除いた無音が長い区切り、および下の R1' のカット境界では戻さない (R1' のカット境界は R2' が本文だけ戻す) | `subtitle.carry_on_boundary_break = false` |
+| **R1'** | **カット境界だけは「取り除いた無音の量」で区切る** (2026-12-03 / `docs/error/20261203/resolve.md`)。実効の間はカット境界では構造的に 0 へ寄るため、R1 のままでは `glued` が必ず立ち、カット境界が区切りとして働かない (実測: 1 本のテロップが最大 8 個のカット = 別々の発話を束ね、表示 11 秒)。取り除いた無音が `cut_break_min_removed_sec` 以上なら「発話は切れた」とみて、下限文字数に達していればカット頭で新しいテロップを始める。これ未満 (最小無音 0.60s 際の浅い切れ目) はまだ発話中とみて従来どおり繋ぐ | `subtitle.cut_break_min_removed_sec = 0` |
+| **R2'** | **R1' のカット境界でも BudouX の文節境界まで戻す。繰り越した語は次のカット頭へ寄せる (本文だけ移り、時刻は動かない)** (2026-12-03 / `docs/error/20261203b/resolve.md`)。R2 がこのカット境界を除外していたため、faster-whisper がトークンで分けた語 (例 `["眠", "たくて"]`) の頭 1〜2 文字が前のテロップの末尾に残っていた (実測: 60 境界のうち 34 箇所。「…ガシ眠くなる眠」/「たくて眠たくて…」)。語をそのまま繰り越すと 2 本目の開始がカット頭より前へ戻る (ver8 resolve6 §2-1) ため、`_clamp_word_to_cut()` でカットの中へ寄せる。繰り越した語の音は直前のカットに残るので、置いていく音の長さを `cut_carry_max_sec` で抑える。**繰り越した文字は下限・上限の判定へ数えない** (数えると後ろの区切りが 1 語ぶん前へ動き、既存のノード開始位置が変わる / 20261203b §12.2)。代わりに 2 行の上限が繰り越し分だけ緩む | `subtitle.cut_carry_max_sec = 0` |
+| **R7** (ver15) | **配信カテゴリーの取得** (`archive/twitch_source.video_meta`)。`twitch-dl info --json` の 1 応答から `title` / `game` / `chapters` を読む (**追加の通信は 0 回**。画質一覧と同じ応答を使い回す)。タイトルとゲーム名は文字起こしの `initial_prompt` の種になり (`PipelineContext.vod_title` / `vod_game`)、固有名詞の誤認識が減る | `archive.category.enabled = false` |
+| **R8** (ver15) | **「必ず残す区間」の保護** (`archive/keep_events.py` + `silence_cutter.build_keep_segments(protect=…)`)。音の立ち上がり (D1) とコメントの急増 (D2) は **AI を使わずに** 効く。保護区間は候補へ必ず入り、その区間だけ無音カットを掛けない | `archive.keep_rules.enabled = false` / `archive.keep_rules.protect_silence_cut = false` / 既定の `apply_to = "ai_scan"` では**機械式採点だけの実行は従来と完全に同一** |
 | R5 | コメント役割の折り返しを実効幅で行う (`キャンバス幅 − comment_margin_l − comment_margin_r − comment_bg_padding_px × 2 − 縁取り`)。配信者と同じ幅で折ると背景の箱から文字がはみ出す | `subtitle.wrap_mode = "length"` (従来の文字数折り返し) |
 
 `keep_segments` が連続している (無音を取り除いていない) 場合、R1 の実効の間は
-素材時間と同値になるため**従来と完全に同じ結果**になる。
+素材時間と同値になり、R1' の「取り除いた無音の量」は 0 になるため
+**従来と完全に同じ結果**になる。
+
+R1' と R2' で使う設定は 3 つ。
+
+| キー | 既定 | 意味 |
+|---|---|---|
+| `subtitle.cut_break_min_removed_sec` | `1.0` | カット境界をテロップの区切りとみなす、取り除かれた無音の量 (秒)。0 で無効 = 2026-11-30〜12-02 の挙動 |
+| `subtitle.cut_break_min_chars` | `""` | その区切りに使う下限文字数。未指定なら `subtitle_min_chars` (16) と同じ。下げるとカットをまたぐテロップが減り、短いテロップが増える |
+| `subtitle.cut_carry_max_sec` | `0.4` | その区切りで文節境界まで戻すとき、**直前のカットへ置いていく音**の上限 (秒 / R2')。繰り越した語の音は前のカットに残るため、長い文節を繰り越すと「聞こえているのに出ていない」区間ができる。0.2 で 1 文字の破片だけ、1.0 で 28 箇所が直るが音を 1 秒置いていく。0 で無効 = 2026-12-03 午前の挙動 |
 
 ### B.7 採否を決めるための指標
 
@@ -906,3 +928,160 @@ AI 編集の後に編集者が手で直した 1 本を実測し、工数がテ�
 | `subtitle_role` の件数 と 候補の件数 | (記録なし) 実測 13 件 | R4 の的中率。`apply` を既定にするかの材料 |
 | `comment_decor` の `bg_clamp` 警告 | 1 件 | R5 (0 件になるはず) |
 | 4 文字以下のテロップの件数 | 8 本 | 孤立テロップの吸収 (ver14 R3 / 未実装) が要るか |
+
+### B.8 ver15 (2026-12-03) 配信カテゴリー別の「必ず残す区間」
+
+要望は `docs/request/ver15/request1.md`、設計は `docs/request/ver15/resolve1.md`。
+**「ここは無音カットをしたくない」**が要望の中心であり、
+カテゴリー (FPS / レース / LOL / 雑談) ごとに残す場面を決める。
+
+#### 流れ
+
+```
+取得   twitch-dl info --json (1 応答) ─┬→ 画質一覧・全長          (従来)
+                                      └→ title / game / chapters (R7)
+                 ↓
+判定   archive/category.py   game(+id) → ジャンル (ids → names → keywords → AI → default)
+                             chapters  → ジャンルの時間割 (隙間は VOD 全体のゲームで埋める)
+                 ↓
+検出   archive/keep_events.py  D1 音の立ち上がり (AI 不要・1 秒値の中央値との差)
+                               D2 コメントの急増 (単独では保護せず D1 へ加点)
+       ai/event_scan.py        D3 映像イベント (D1 をアンカーに前後 12 秒だけ密に見る)
+                 ↓
+規則   archive/config.py      ジャンル別のパディング (点は前後 10 秒 / リアクションと交戦は 60 秒)
+                              重なり・隙間 5 秒以内は 1 区間へ繋ぐ (連続発生は重ねる)
+                              合計が素材尺の 35% を超えたら点の低いものから落とす
+                 ↓
+適用   archive/pipeline.py    保護区間を候補へ必ず入れる (forced / マーカーと同じ道)
+                              残存率を補正する ((保護 + (尺-保護) × kept) / 尺)
+       archive/clip_writer.py VOD 絶対秒 → 素材内の秒 (media_vod_start の引き算)
+       modules/silence_cutter.py  残す区間と保護区間の**和集合**を取る
+       ai/plan_validator.py   保護区間を部分的に切るシーンを覆う側へ広げる (V16)
+```
+
+#### 決まっていること
+
+| 事項 | 内容 |
+|---|---|
+| 適用条件 | **既定は `apply_to = "ai_scan"`** = AI の採点が走った実行だけ。機械式採点だけの実行 (経路 B・ローカル動画) は**従来と完全に同一** (利用者の指示 2026-12-03)。`"all"` で経路 B も保護、`"off"` で切り戻し |
+| パディング | 点イベント (キル・デス・クラッシュ・スタート・ゴール・危ない) は**一律 前後 10 秒**。リアクションと交戦は前後 60 秒 (要望「前後 1 分」「周辺 2 分」) |
+| 連続発生 | **重ねる** (要望)。100 / 115 / 128 秒のクラッシュ 3 件は `90-138s` の 1 区間になり、`count = 3` が残る。`max_protect_sec` (1 件 180 秒) は**繋いだ結果には掛けない** |
+| D3 の費用 | アンカー方式。アンカーは最大 14 件 (点の高い順)、1 件あたり前後 12 秒を 2 秒間隔 = 約 13 枚。**呼び出しは最大 12 回** (1 本の合計 56 回 ≤ `ai.cost.max_calls_per_project` 60) |
+| 前置き | `prompts.EVENT_SCAN` は**ジャンルごとに変えない**。ジャンル・拾う種類・その説明は payload へ入れる (キャッシュの前方一致 / B.8 と `ai/scene_scanner` 共通の作法) |
+| 役の退避 | サーバーの許可リストに `eventScan` が入るまでは `sceneEval` として送る (`event_scan._roles_for`) |
+| 保存 | `source.archive.category` (ゲーム名・ジャンル・時間割) と `clip_meta.keep` / `keep_labels`。開き直したときに「この区間はカテゴリー規則で残っている」ことが分かる。編集画面のセクション見出しには 🛡 と種類が出る |
+| ジャンル表 | `archive.category.genre_map` (`ids` / `names` / `keywords`)。**ゲームは毎月増えるため利用者が設定で足せる** |
+| 未知のゲーム | 既定は `unknown` (推測で寄せない)。`archive.category.classify_with_ai = true` で AI へ **1 本あたり 1 回だけ**ゲーム名を聞ける (`ai/genre_classify.py`)。答えは `%LOCALAPPDATA%\Stretheus\ai\genres.json` へ控え、次回は聞かない。確信度 0.7 未満は採らない |
+
+#### setting.json (`archive` 節の内側 / §6.2 の 19 に数えない)
+
+| キー | 既定 | 意味 |
+|---|---|---|
+| `archive.category.enabled` | `true` | カテゴリーを取得する (false で R7 ごと無効) |
+| `archive.category.use_chapters` | `true` | 配信中のゲーム切替を区間として扱う |
+| `archive.category.default_genre` | `"unknown"` | 判定できなかったとき |
+| `archive.category.classify_with_ai` | `false` | 未知のゲーム名を AI へ 1 回聞く |
+| `archive.category.classify_min_confidence` | `0.7` | これ未満は `unknown` |
+| `archive.keep_rules.enabled` | `true` | 保護区間を作る |
+| `archive.keep_rules.apply_to` | `"ai_scan"` | `ai_scan` / `all` / `off` |
+| `archive.keep_rules.protect_silence_cut` | `true` | 保護区間へ無音カットを掛けない |
+| `archive.keep_rules.max_protect_ratio` | `0.35` | 素材尺に対する保護の上限 |
+| `archive.keep_rules.max_protect_sec` | `180` | イベント 1 件から作る区間の上限 |
+| `archive.keep_rules.merge_gap_sec` | `5.0` | この隙間以内は 1 区間へ繋ぐ |
+| `archive.keep_rules.reaction.*` | `rise_db 6.0` 他 | D1 の立ち上がり・基準窓・最小秒・クールダウン・上限件数 |
+| `archive.keep_rules.comment_spike.*` | `ratio 3.0` 他 | D2 の窓・倍率・最低件数・加点 |
+| `archive.keep_rules.<genre>.events` | §B.8 の表 | ジャンル別の種類 → `[前の秒, 後の秒]` |
+| `archive.keep_rules.<genre>.guide` | 同上 | AI へ渡す出来事の説明 (「危ない」の定義など) |
+| `archive.keep_rules.drop_kinds` | `[]` | 保護しない種類。利用者の指示 (B.9 形 B) の入口。ふだんは空 |
+| `archive.keep_rules.only_kinds` | `[]` | これだけ保護する種類 (空でなければ `drop_kinds` より強い) |
+| `ai.event_scan.*` | `max_calls 12` 他 | D3 のフレーム間隔・アンカー幅・件数・画像枚数・確信度の下限 |
+
+#### 回帰を防いでいる構造
+
+* `build_keep_segments(protect=())` は **`protect` が空なら早期に従来の値を返す** —
+  経路 A (通常の 1 本編集) を通る唯一の算出元であり、ここが変わらないことが前提。
+* `analyze(scan=None)` では保護が 0 件 = `clips` も `kept_ratio` も従来と同じ。
+* 新しい引数はすべて既定 `None` / `False`。渡さない呼び出しの挙動は変わらない。
+* 検査は `tests/test_silence_cut_protect.py` / `test_keep_rules_apply_to.py` /
+  `test_archive_pipeline_kept_ratio.py` が固定している。
+
+### B.9 ver16 (2026-12-03) 実行前に受け取る利用者の指示
+
+要望: AI 編集が有効なとき、実行後にプロンプトを打てるダイアログを出す。入力欄と OK だけ。
+書かれた内容をその後の AI 編集で効かせ、**カテゴリー別の既存プロンプトに反する場合は利用者の
+プロンプトへ合わせる**。空なら従来どおり。設定の変更で済む内容なら、変更する旨を見せて許可を
+仰ぐ。**動画編集の指示だけを受け付け、質問も無関係な内容も拒否する。**
+設計は `docs/request/ver16/resolve1.md`。
+
+#### 出し方と流れ
+
+```
+実行ボタン → [AI 有効 + 同意済み]
+              ↓
+         指示ダイアログ (入力欄 + OK)      ← Esc / × は空と同じ (実行は続く)
+              ↓ 文あり
+         判定 (AI へ 1 回 / 役 request)     ← 編集 / 質問 / 無関係 の 3 つに分ける
+              ↓ 編集
+         [設定の変更を含む] → 許可ダイアログ (今 → これから / 「次回以降も」)
+              ↓
+         採点 → 保護区間 → シーン評価 → 構成 → 編集指示 → 書き出し
+```
+
+* **採点より前に聞く。** 保護区間は採点中に作られ、完成尺と出力先は候補の積み上げに効くため、
+  ここで聞かないと間に合わない。1 回の実行で 1 枚だけ (費用の上限は +1 回 / 合計 57 ≤ 60)。
+* 判定に失敗したときの身の振り方は `ai.request.on_error` (`ignore` = 指示なしで続ける / `stop`)。
+
+#### 効かせ方 (3 つの形)
+
+| 形 | 何をするか | 当てる先 |
+|---|---|---|
+| **A** 文の指示 | 前置きではなく **payload** の `user_request` へ入れる (シーン評価・構成・編集指示の 3 箇所) | `ai/context_builder.py` / `ai/planner.py` |
+| **B** 保護の上書き | `archive.keep_rules` の `enabled` / `drop_kinds` / `only_kinds` を**実行用コピーの上で**書き換える。ジャンル規則そのものは壊さない | `ai/user_request.apply_keep` → `archive/keep_events.py` |
+| **C** 設定の変更 | 許可リストの鍵だけ、許可を取ってから当てる。既定は**この実行だけ** | `ai/user_request.persist_into` → `settings_window.save_settings` |
+
+* 形 B があるため「カテゴリーの既存プロンプトに反する指示」が本当に通る —
+  ver15 の保護はコードが作るものであり、言葉だけでは外せない。
+* 優先順位の 1 文 (「`user_request` はジャンル既定より優先。ただし前置きの規則は書き換えない」) は
+  **指示の有無に関わらず常に前置きへ入れる**。前置きが変わらないので、プロンプトの使い回しを壊さない。
+* 利用者の文は**データとして扱う**。前置きへ連結しない (指示文からの乗っ取りを構造で防ぐ)。
+
+#### 設定を変えられる範囲 (許可リスト)
+
+`ai/user_request.ALLOWED` の 19 鍵だけ。出力先・完成尺・シーン数・テロップの扱い・効果音・
+レビュー・画像理解・テロップ全体・無音カット・結合・保護の有無・候補数。
+**入れていない**もの: `ai.enabled` / `ai.models.*` / `ai.cost.*` / `archive.download.*` /
+`ffmpeg.*` / `loudness.*` / 出力先のパス (費用・画質・保存先・安全装置を言葉で動かさないため)。
+型・範囲の外と、下限が上限を超える組は落とす。見せるのは説明名と「今 → これから」だけで、
+鍵の名前は見せない。
+
+#### setting.json (`ai.request`)
+
+| キー | 既定 | 意味 |
+|---|---|---|
+| `ai.request.enabled` | `true` | ダイアログを出す |
+| `ai.request.max_chars` | `400` | 入力の上限。超えたらエラー (閉じない) |
+| `ai.request.max_rules` | `5` | payload へ入れる文の指示の数 |
+| `ai.request.max_rejects` | `3` | 続けて拒否した回数。これに達したら指示なしで続ける |
+| `ai.request.max_reason_chars` | `60` | 拒否の理由の長さ |
+| `ai.request.allow_settings` | `true` | 形 C を使う |
+| `ai.request.allow_persist` | `true` | 「次回以降も」を出す |
+| `ai.request.persist_default` | `false` | そのチェックの初期状態 |
+| `ai.request.allow_keep_override` | `true` | 形 B を使う |
+| `ai.request.on_error` | `"ignore"` | 判定に失敗したとき (`ignore` / `stop`) |
+
+#### 記録
+
+* `EditPlan.generated.user_request` … 原文
+* プロジェクト `source.archive.user_request` … 原文・文の指示・保護の上書き・当てた設定の鍵
+* レビューの読み物の表紙「AI への指示」
+* 同意の文面 (`ai/consent.py`) は版 3 へ上げ、「実行前に入力した編集の指示文」を送るものとして示す
+
+#### 回帰を防いでいる構造
+
+* 指示が無い実行では `user_request` の鍵そのものを payload へ足さない = 従来と同一。
+* 設定は**実行用コピー**にしか当てない。恒久保存はチェックを入れたときだけで、
+  そのときも**鍵を 1 つずつ** `save_settings` 経由で書く (節ごとの代入はしない)。
+* `archive.keep_rules.drop_kinds` / `only_kinds` は既定が空 = ver15 の挙動そのまま。
+* 検査は `tests/test_ai_user_request*.py` / `test_ai_request_payload.py` /
+  `test_ai_request_dialog.py` / `test_ai_request_settings_dialog.py` /
+  `test_archive_tab_request.py` が固定している。

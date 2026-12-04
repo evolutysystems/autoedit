@@ -41,7 +41,11 @@ from PySide6.QtWidgets import (
 # (ver11 resolve2 R2)。保存の出口でそれを剥がすため読み込む。PySide6 には依存しない。
 # wheel_guard はドロップダウン・数値入力がホイールで勝手に変わるのを止める小部品
 # (error 20261122)。
+# archive.config はカテゴリー・「必ず残す区間」の既定の出どころ (ver15 resolve1 §8)。
+# 同じ値を 2 か所へ書くと「直したのに変わらない」が起きるため、ここから参照する。
+# PySide6 には依存しない (utils/logger と utils/trash だけを引く)。
 try:
+    from src.archive import config as _archive_config
     from src.gui import color_field, theme, wheel_guard
     from src.i18n import tr
     from src.modules import output_profile
@@ -49,6 +53,7 @@ try:
 except ImportError:
     sys.path.insert(
         0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    from src.archive import config as _archive_config
     from src.gui import color_field, theme, wheel_guard
     from src.i18n import tr
     from src.modules import output_profile
@@ -499,6 +504,36 @@ DEFAULT_SETTINGS = {
         # BudouX の文節境界まで戻して切る (R2 / §2.2)。
         # False で従来どおり上限超過のときだけ戻す。
         "carry_on_boundary_break": True,
+        # カット境界を「本物の発話の切れ目」とみなす、取り除かれた無音の量 (秒)
+        # (R1 / docs/error/20261203/resolve.md §3)
+        #
+        # 実効の間 (pause_basis="effective") はカット境界では構造的に 0 へ寄るため、
+        # これが無いと glued が必ず立ち、1 本のテロップが何個ものカット
+        # (= 別々の発話) を束ねる (実測 最大 8 個 / 表示 11 秒)。
+        #   ・取り除いた無音がこれ以上 → 発話は切れたとみて、下限文字数に
+        #                               達していればカット頭で新しいテロップを始める
+        #   ・これ未満               → まだ発話中とみて従来どおり繋ぐ
+        #                               (最小無音 0.60s 際の浅い切れ目)
+        # 0 で無効 = ver14 (2026-11-30〜12-02) の挙動へ戻せる
+        "cut_break_min_removed_sec": 1.0,
+        # 上のカット境界の区切りに使う下限文字数。"" なら subtitle_min_chars と同じ
+        "cut_break_min_chars": "",
+        # カット境界 (cut_break_min_removed_sec の区切り) でも BudouX の
+        # 文節境界まで戻すとき、**直前のカットへ置いていく音**の上限 (秒)
+        # (R5 / docs/error/20261203b/resolve.md §3)
+        #
+        # 繰り越した語は次のカット頭へ寄せる (本文だけ移り、時刻は動かない) ので
+        # 次のテロップの開始はカット頭のままになる。これが無いと Whisper が
+        # トークンで分けた語 (例 ["ア", "シスト"]) の頭 1〜2 文字が前のテロップの
+        # 末尾に残る (実測「…最大ですア」/「シスト全オフ」/ 60 境界のうち 34 箇所)。
+        # 繰り越した語の音は直前のカットに残るため、長い文節まで繰り越すと
+        # 「聞こえているのに出ていない」区間ができる。そのための上限。
+        #   0.2 → 1 文字の破片だけ直る (11 箇所)
+        #   0.4 → 1〜2 文字 (19 箇所 / 既定)
+        #   1.0 → 28 箇所だが置いていく音が 1 秒になる
+        # 0 で無効 = 2026-12-03 午前 (20261203 R2) の挙動へ戻せる。
+        # carry_on_boundary_break = false なら戻し自体が切れるので R5 も働かない
+        "cut_carry_max_sec": 0.4,
         # 折り返しと上限の決め方 (G5 / docs/quality/resolve1.md §3.4 G5)
         #   "length" : 文字数で決める (従来)
         #   "width"  : フォントの送り幅から実寸 (px) で決める。
@@ -1368,6 +1403,14 @@ DEFAULT_SETTINGS = {
             "before_sec": 120,          # マーカー位置の前に必ず含める秒数 (要望: 2分)
             "after_sec": 120,           # マーカー位置の後に必ず含める秒数 (要望: 2分)
         },
+        # 配信カテゴリー (Twitch の game) → ジャンルの対応表 (ver15 resolve1 §4)。
+        # ゲームは毎月増えるため利用者が足せる所に置く。既定の中身は
+        # archive/config.py が持ち、ここから参照して**出どころを 1 か所にする**。
+        "category": copy.deepcopy(_archive_config.DEFAULT_CATEGORY),
+        # ジャンルごとの「必ず残す区間」(ver15 resolve1 §5)。
+        # 点イベントは前後 10 秒・リアクションと交戦は前後 60 秒 (利用者の指示 2026-12-03)。
+        # 保護区間へは**無音カットを掛けない** (protect_silence_cut)。
+        "keep_rules": copy.deepcopy(_archive_config.DEFAULT_KEEP_RULES),
         # 切り抜き出力ファイル名の接頭辞 (flow17 R1)
         "output": {
             "clip_prefix": "archive",
@@ -1704,6 +1747,10 @@ DEFAULT_SETTINGS = {
             "review_critic": "claude-opus-5-5",
             "profile": "claude-sonnet-5-5",
             "classify": "claude-haiku-5-5",
+            # 映像イベント検出 (ver15 resolve1 §6.3)
+            "event_scan": "claude-sonnet-5-5",
+            # 利用者の指示の判定 (ver16 resolve1 §4.2)
+            "request": "claude-sonnet-5-5",
         },
         # 深さ (low/medium/high)。モデルの既定に任せない (§6.3)。
         "effort": {
@@ -1713,6 +1760,8 @@ DEFAULT_SETTINGS = {
             "review": "medium",
             "profile": "medium",
             "classify": "low",
+            "event_scan": "medium",
+            "request": "low",
         },
         "max_output_tokens": 8192,
         "timeout_sec": 180,
@@ -1801,6 +1850,40 @@ DEFAULT_SETTINGS = {
                            "surprise": 0.15, "clarity": 0.05, "shareability": 0.10,
                            "drop_risk": -0.25},
             },
+        },
+        # 利用者が実行前に入力した指示 (ver16 resolve1 §8)。
+        # 実行ボタンの直後に 1 枚のダイアログを出し、入力された文を**その 1 回の実行**
+        # だけに効かせる (恒久保存を選んだ設定変更だけ setting.json へ残る)。
+        # 空で OK / Esc で閉じた実行は従来と完全に同一。
+        "request": {
+            "enabled": True,
+            "max_chars": 400,            # 超えた状態で OK を押すとエラー (回答 Q5)
+            "max_rules": 5,              # 文の指示 (形 A) として受け取る件数
+            "max_rejects": 3,            # 拒否が続いたら指示なしで続ける
+            "max_reason_chars": 60,
+            "allow_settings": True,      # 設定変更の提案 (形 C) を受けるか
+            "allow_persist": True,       # 「次回以降も」を出すか
+            "persist_default": False,    # そのチェックの初期状態 (既定は外す)
+            "allow_keep_override": True,  # 保護規則の上書き (形 B) を受けるか
+            "on_error": "ignore",        # 判定に失敗したとき (ignore / stop)
+        },
+        # 映像イベント検出 (ver15 resolve1 §6.3)。
+        # 採点スイープ (scan) の 30 秒間隔フレームでは「キルした瞬間」
+        # 「クラッシュした瞬間」が原理的に写らないため、**音のリアクション (D1) を
+        # アンカーに、その前後だけ密に**見る。全長を 2 秒間隔で送ると 200 回以上の
+        # 呼び出しになり cost の上限を超える。
+        # 2026-12-03 の利用者の指示により既定 ON (止めるときは enabled=false)。
+        "event_scan": {
+            "enabled": True,
+            "frame_interval_sec": 2,     # アンカー周りのフレーム間隔
+            "anchor_span_sec": 12,       # アンカーの前後に見る秒数
+            "max_anchors": 14,           # 密に見るアンカーの数 (点の高い順)
+            "images_per_request": 16,    # 1 回の呼び出しへ送る画像の枚数
+            "max_calls": 12,             # 1 本あたりの呼び出し上限
+            "min_confidence": 0.6,       # これ未満の出来事は捨てる
+            "frame_edge_px": 512,        # 送る画像の長辺
+            "fast_decode": True,
+            "max_reason_chars": 60,
         },
         # 回答 Q9: レビュー PDF
         "report": {

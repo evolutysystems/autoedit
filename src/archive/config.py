@@ -120,6 +120,273 @@ def marker_config(settings):
     }
 
 
+# ---- カテゴリーと「必ず残す区間」(ver15 resolve1 §4 / §5) -----------------
+#
+# 既定値の出どころは settings_window.DEFAULT_SETTINGS["archive"] 1 か所であり、
+# ここの DEFAULT_CATEGORY / DEFAULT_KEEP_RULES は「節が欠けていた」ときの保険として
+# 同じ値を持つ (ai/config.py と同じ作法)。食い違いは tests/test_archive_category.py が見る。
+
+# ジャンルの対応表の既定 (ver15 resolve1 §4.2)。
+# ゲームは毎月増えるため、**利用者が設定画面から足せる**ことが要件である。
+DEFAULT_GENRE_MAP = {
+    "fps": {
+        "ids": [],
+        "names": ["Apex Legends", "VALORANT", "Overwatch 2", "Fortnite",
+                  "Destiny 2", "Splatoon 3", "Rainbow Six Siege X",
+                  "Tom Clancy's Rainbow Six Siege", "Escape from Tarkov",
+                  "Delta Force", "The Finals", "Marvel Rivals", "ARC Raiders"],
+        "keywords": ["call of duty", "counter-strike", "counterstrike", "battlefield",
+                     "halo", "pubg", "playerunknown", "rainbow six", "titanfall",
+                     "team fortress", "doom", "far cry", "borderlands"],
+    },
+    "race": {
+        "ids": ["93798731"],            # F1 25 (実測 / 2026-12-03)
+        "names": ["Gran Turismo 7", "iRacing", "Mario Kart 8 Deluxe",
+                  "Mario Kart World", "Wreckfest", "BeamNG.drive", "Trackmania",
+                  "Rocket League"],
+        "keywords": ["f1 2", "f1 manager", "forza", "assetto", "need for speed",
+                     "dirt rally", "wrc", "ride ", "gran turismo", "racing",
+                     "race ", "rally", "motogp", "le mans"],
+    },
+    "moba": {
+        "ids": [],
+        "names": ["League of Legends", "Dota 2", "Heroes of the Storm",
+                  "Pokémon UNITE", "Pokemon UNITE", "Smite 2", "Predecessor",
+                  "Deadlock"],
+        "keywords": ["league of legends", "dota", "honor of kings", "wild rift",
+                     "mobile legends"],
+    },
+    "irl": {
+        "ids": [],
+        "names": ["Just Chatting", "IRL", "Travel & Outdoors", "ASMR",
+                  "Special Events", "Talk Shows & Podcasts", "Music",
+                  "Food & Drink", "Pools, Hot Tubs, and Beaches",
+                  "Science & Technology", "Sports", "Fitness & Health",
+                  "Art", "Makers & Crafting", "Software and Game Development"],
+        "keywords": ["chatting", "podcast", "asmr", "travel", "irl", "雑談"],
+    },
+}
+
+DEFAULT_CATEGORY = {
+    "enabled": True,
+    # 配信中のゲーム切替 (twitch-dl info の chapters) を区間として扱う
+    "use_chapters": True,
+    # 判定できなかったときのジャンル。**推測で寄せない**
+    "default_genre": "unknown",
+    # 未知のゲーム名を AI (役割 classify) へ 1 回だけ聞く (ver15 resolve1 §4.3)。
+    # 既定 false。カテゴリーの誤判定は「残す区間の規則が丸ごと変わる」ため、
+    # 黙って推測させない (§6.3 の映像イベント検出とは別の鍵)。
+    "classify_with_ai": False,
+    "classify_min_confidence": 0.7,
+    "genre_map": DEFAULT_GENRE_MAP,
+}
+
+# ジャンル別の「必ず残す区間」の既定 (ver15 resolve1 §5.1 / 利用者の指示 2026-12-03)。
+#   events.<kind> = [前の秒, 後の秒]
+#   点イベント (キル・デス・クラッシュ・スタート・ゴール・危ない) は**一律 10 秒**。
+#   リアクションと交戦は前後 60 秒 (要望「前後 1 分」「周辺 2 分」)。
+# guide.<kind> は AI へ渡す出来事の説明 (ver15 resolve1 §6.3.3)。
+# ゲームによって「危ない」の意味が違うため、利用者が直せる所に置く。
+_POINT_PAD = [10, 10]
+_SPAN_PAD = [60, 60]
+
+DEFAULT_KEEP_RULES = {
+    "enabled": True,
+    # どの実行で保護するか (ver15 resolve1 §7.0 / 利用者の指示)。
+    #   "ai_scan" … AI の採点が走った実行だけ (既定)。機械式採点のみの実行は従来と同一
+    #   "all"     … 経路 B・ローカル動画でも保護する
+    #   "off"     … 保護しない (切り戻し用)
+    "apply_to": "ai_scan",
+    # **保護区間へ無音カットを掛けない** (要望の中心 / §7.2)
+    "protect_silence_cut": True,
+    # 素材尺に対する保護の上限。超えたら点の低いイベントから落とす (§5.3)
+    "max_protect_ratio": 0.35,
+    # イベント 1 件から作る区間の上限。繋いだ結果には掛けない (§5.1.1)
+    "max_protect_sec": 180,
+    # この隙間以内の保護区間は 1 つへ繋ぐ (重なりは隙間に関係なく繋ぐ)
+    "merge_gap_sec": 5.0,
+    # 保護しない種類 / 保護する種類だけ (ver16 resolve1 §5.3)。
+    # 利用者の指示 (「リアクションは残さなくていい」) を**実行用のコピーの上で**
+    # 効かせるための入口である。ふだんは空で、ジャンル規則をそのまま使う。
+    # only_kinds が空でなければ、そこに無い種類は保護しない (drop_kinds より強い)。
+    "drop_kinds": [],
+    "only_kinds": [],
+    # 音のリアクション検出 (D1 / §6.1)。AI を使わずに常に効く
+    "reaction": {
+        "enabled": True,
+        "rise_db": 6.0,          # 直近の中央値からの立ち上がり
+        "baseline_sec": 60,      # 中央値を取る窓
+        "min_sec": 1.0,          # 立ち上がりが続く最小秒
+        "cooldown_sec": 10,      # これ以内の再立ち上がりは同一イベントへ畳む
+        "max_events": 60,        # 1 本あたりの上限 (点の高い順に残す)
+    },
+    # コメントの急増 (D2 / §6.2)。単独では保護せず D1 と重なったときに加点する
+    "comment_spike": {
+        "enabled": True,
+        "window_sec": 10,
+        "ratio": 3.0,            # 平均件数/分の何倍で急増とみなすか
+        "min_count": 5,          # 窓内の最低件数
+        "bonus": 15,             # D1 と重なったときの加点
+    },
+    "fps": {
+        "events": {"kill": _POINT_PAD, "death": _POINT_PAD, "reaction": _SPAN_PAD},
+        "guide": {
+            "kill": "配信者が敵を倒した (キルログ・撃破表示・敵が倒れる)",
+            "death": "配信者が倒された (死亡表示・リスポーン画面・観戦画面へ変わる)",
+        },
+    },
+    "race": {
+        "events": {"start": _POINT_PAD, "goal": _POINT_PAD, "crash": _POINT_PAD,
+                   "danger": _POINT_PAD, "reaction": _SPAN_PAD},
+        "guide": {
+            "start": "レースのスタート (カウントダウン・シグナル・一斉に発進する)",
+            "goal": "レースのゴール (チェッカーフラッグ・順位の確定・リプレイへ変わる)",
+            "crash": "自車が壁や他車へ衝突して走行が止まる / 大きく姿勢を崩す",
+            "danger": "接触しかけ・コースアウトしかけ・スピン後の復帰",
+        },
+    },
+    "moba": {
+        "events": {"kill": _POINT_PAD, "death": _POINT_PAD, "fight": _SPAN_PAD,
+                   "reaction": _SPAN_PAD},
+        "guide": {
+            "kill": "配信者が敵チャンピオンを倒した (キル表示・敵が倒れる)",
+            "death": "配信者が倒された (死亡表示・リスポーン待ちの画面)",
+            "fight": "画面上で敵と交戦している (スキルの撃ち合い・集団戦)",
+        },
+    },
+    # 雑談系は映像から拾う出来事が無い。音のリアクションだけで守る
+    "irl": {"events": {"reaction": _SPAN_PAD}, "guide": {}},
+    # ジャンル不明でも音の山は守る (保険)
+    "unknown": {"events": {"reaction": _SPAN_PAD}, "guide": {}},
+}
+
+# 適用の条件 (keep_rules.apply_to)
+APPLY_AI_SCAN = "ai_scan"
+APPLY_ALL = "all"
+APPLY_OFF = "off"
+_APPLY_MODES = (APPLY_AI_SCAN, APPLY_ALL, APPLY_OFF)
+
+
+# カテゴリー設定を平坦化して返す (ver15 resolve1 §4.2)
+# 入れ子の欠落は DEFAULT_SETTINGS 側では補完されないため、ここで既定へ落とす。
+def category_config(settings):
+    archive = settings.get("archive", {}) if isinstance(settings, dict) else {}
+    cat = archive.get("category", {})
+    cat = cat if isinstance(cat, dict) else {}
+    genre_map = cat.get("genre_map")
+    if not isinstance(genre_map, dict) or not genre_map:
+        genre_map = DEFAULT_GENRE_MAP
+    return {
+        "enabled": bool(cat.get("enabled", DEFAULT_CATEGORY["enabled"])),
+        "use_chapters": bool(cat.get("use_chapters", DEFAULT_CATEGORY["use_chapters"])),
+        "default_genre": str(cat.get("default_genre",
+                                     DEFAULT_CATEGORY["default_genre"]) or "unknown"),
+        "classify_with_ai": bool(cat.get("classify_with_ai", False)),
+        "classify_min_confidence": _coerce_float(
+            cat.get("classify_min_confidence"), 0.7),
+        "genre_map": {str(k): (v if isinstance(v, dict) else {})
+                      for k, v in genre_map.items()},
+    }
+
+
+# 「必ず残す区間」の設定を平坦化して返す (ver15 resolve1 §5 / §7.0)
+# ジャンル別の節 (fps / race / …) は既定の節へ浅くマージする
+# (古い setting.json に節が無くても意図した既定で動く)。
+def keep_rules_config(settings):
+    archive = settings.get("archive", {}) if isinstance(settings, dict) else {}
+    rules = archive.get("keep_rules", {})
+    rules = rules if isinstance(rules, dict) else {}
+    apply_to = str(rules.get("apply_to", APPLY_AI_SCAN) or "").strip().lower()
+    out = {
+        "enabled": bool(rules.get("enabled", True)),
+        "apply_to": apply_to if apply_to in _APPLY_MODES else APPLY_AI_SCAN,
+        "protect_silence_cut": bool(rules.get("protect_silence_cut", True)),
+        "max_protect_ratio": _coerce_float(rules.get("max_protect_ratio"), 0.35),
+        "max_protect_sec": _coerce_float(rules.get("max_protect_sec"), 180.0),
+        "merge_gap_sec": _coerce_float(rules.get("merge_gap_sec"), 5.0),
+        # 種類の絞り込み (ver16 resolve1 §5.3)
+        "drop_kinds": _kind_list(rules.get("drop_kinds")),
+        "only_kinds": _kind_list(rules.get("only_kinds")),
+        "reaction": _sub_config(rules.get("reaction"),
+                                DEFAULT_KEEP_RULES["reaction"]),
+        "comment_spike": _sub_config(rules.get("comment_spike"),
+                                     DEFAULT_KEEP_RULES["comment_spike"]),
+    }
+    for genre in ("fps", "race", "moba", "irl", "unknown"):
+        out[genre] = _genre_rules(rules.get(genre), DEFAULT_KEEP_RULES[genre])
+    # 既定に無いジャンルを利用者が足した場合もそのまま通す
+    for name, value in rules.items():
+        if name not in out and isinstance(value, dict) and "events" in value:
+            out[name] = _genre_rules(value, {"events": {}, "guide": {}})
+
+    return out
+
+
+# 保護を行う実行か (ver15 resolve1 §7.0)
+# ai_scanned = AI の採点スイープが走ったか (archive/pipeline は scan の有無で判断する)。
+def keep_rules_active(cfg, ai_scanned):
+    if not cfg.get("enabled", True) or cfg.get("apply_to") == APPLY_OFF:
+        return False
+    if cfg.get("apply_to") == APPLY_ALL:
+        return True
+
+    return bool(ai_scanned)
+
+
+# ジャンル 1 件ぶんの規則 ([前の秒, 後の秒] の対と説明文) を整える
+def _genre_rules(value, default):
+    value = value if isinstance(value, dict) else {}
+    events = {}
+    source = value.get("events")
+    source = source if isinstance(source, dict) else {}
+    for kind, pad in (default.get("events") or {}).items():
+        events[kind] = _pad(source.get(kind), pad)
+    for kind, pad in source.items():
+        if kind not in events:
+            events[kind] = _pad(pad, [0, 0])
+    guide = value.get("guide")
+    guide = guide if isinstance(guide, dict) else {}
+    merged = dict(default.get("guide") or {})
+    merged.update({str(k): str(v) for k, v in guide.items()})
+
+    return {"events": events, "guide": merged}
+
+
+# 種類の一覧を整える (文字列だけ、空は落とす)
+def _kind_list(value):
+    if not isinstance(value, (list, tuple)):
+        return []
+
+    return [str(item).strip() for item in value if str(item).strip()]
+
+
+# [前の秒, 後の秒] を整える。壊れていれば既定へ落とす (負値は 0)
+def _pad(value, default):
+    pair = value if isinstance(value, (list, tuple)) and len(value) >= 2 else default
+    try:
+        before = max(float(pair[0]), 0.0)
+        after = max(float(pair[1]), 0.0)
+    except (TypeError, ValueError, IndexError):
+        before, after = float(default[0]), float(default[1])
+
+    return [before, after]
+
+
+# 入れ子の節を既定で埋める (数値は型を既定へ寄せる)
+def _sub_config(value, default):
+    value = value if isinstance(value, dict) else {}
+    out = {}
+    for key, fallback in default.items():
+        if isinstance(fallback, bool):
+            out[key] = bool(value.get(key, fallback))
+        elif isinstance(fallback, (int, float)):
+            out[key] = _coerce_float(value.get(key), float(fallback))
+        else:
+            out[key] = value.get(key, fallback)
+
+    return out
+
+
 # 取得(download)設定を平坦化して返す (resolve17 §4.3 / §4.9)
 def download_config(settings):
     archive = settings.get("archive", {}) if isinstance(settings, dict) else {}

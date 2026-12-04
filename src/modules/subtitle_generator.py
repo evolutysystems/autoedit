@@ -2374,6 +2374,30 @@ _DEFAULT_WORD_ATTACH_TOLERANCE_SEC = 0.25
 # 寄せた単語に残す最低の尺 (秒)。尺 0 の区間は写像で捨てられるため (§18-3)
 _MIN_WORD_SEC = 0.05
 
+# カット境界を「本物の発話の切れ目」とみなす、取り除かれた無音の量 (秒)
+# (R1 / docs/error/20261203/resolve.md §3)
+#
+# 実効の間 (Timeline 上で実際に空く時間) はカット境界では**構造的に 0 へ寄る**。
+# 取り除いた無音は定義上数えず、語は _clamp_word_to_cut が区間の中へ収めるためである。
+# そのため glued (間が無いので繋ぐ) が必ず立ち、crossed / ended / boundary を
+# すべて打ち消して**カット境界がテロップの区切りとして働かなくなっていた**
+# (実測: 1 本のテロップが最大 8 個のカット = 別々の発話を束ねていた)。
+# カット境界の判定だけは「どれだけ無音を取り除いたか」で行う。
+# 既定は 2026-10-23 に split_max_pause_sec として選んだ値と同じで、
+# 「1 秒以上の沈黙は本物の間」という既存の判断を引き継ぐ
+# (docs/quality/resolve1.md §12.2-2)。
+_DEFAULT_CUT_BREAK_MIN_REMOVED_SEC = 1.0
+
+# カット境界で文節境界まで戻すとき、直前のカットへ置いていく音の上限 (秒)
+# (R5 / docs/error/20261203b/resolve.md §3.3)
+#
+# 繰り越した語の音は直前のカットに残り、文字だけが次のテロップへ移る。
+# 1〜2 文字 (0.2〜0.4 秒) なら気づかないが、BudouX が返す文節を丸ごと
+# 繰り越すと「聞こえているのに出ていない」区間ができる。
+# 既定 0.4 秒で、当日の実測 34 箇所のうち読めない破片 19 箇所が直る
+# (0.2 で 11 箇所 / 1.0 で 28 箇所だが置いていく音が 1 秒になる)。
+_DEFAULT_CUT_CARRY_MAX_SEC = 0.4
+
 
 # テロップ単位の決め方を解決する (resolve6 §13-1 / 後方互換つき)
 # subtitle_unit が無い旧 setting.json では split_across_cut から決める
@@ -2572,6 +2596,24 @@ def _item_from_words(words, wrap=None, template=None):
 #                  "source" = 素材時間 (従来)。
 # carry_on_boundary_break: 間が無いのに切る区切り (カット頭・認識セグメント境界)
 #                  でも文節境界まで戻すか (R2 / §2.2)。
+# cut_break_min_removed_sec: カット境界で取り除かれた無音がこれ以上なら
+#                  「本物の発話の切れ目」とみなし、glued で繋がない
+#                  (R1 / docs/error/20261203/resolve.md §3)。
+#                  **0 で無効 = ver14 (2026-11-30〜12-02) の挙動**。
+#                  呼び出し側 (recognize_for_timeline) が設定値を渡す。
+# cut_break_min_chars: 上のカット境界の区切りに使う下限文字数。
+#                  None / "" なら min_chars と同じ (§3.2)。
+# cut_carry_max_sec: カット境界 (cut_break) で文節境界まで戻すとき、
+#                  **直前のカットへ置いていく音**の上限 (秒)
+#                  (R5 / docs/error/20261203b/resolve.md §3)。繰り越した語は
+#                  次のカット頭へ寄せる (時刻は動かさず本文だけ移る) ため、
+#                  次のテロップの開始はカット頭より前へ戻らない。
+#                  **0 で無効 = 2026-12-03 午前 (20261203 R2) の挙動**。
+#                  呼び出し側 (recognize_for_timeline) が設定値を渡す。
+# stats          : 埋めて返す計測の辞書 (省略可)。"cut_breaks" にカット境界で
+#                  切った件数、"phrase_carries" にカット境界で文節境界へ戻した
+#                  件数、"carry_skipped" に上限で見送った件数を入れる
+#                  (ログで効果を数えるため / §8・20261203b §5)。
 #
 # 単語が取れない item は他と混ぜられないためそのまま 1 本で通す (安全側 / R4)。
 # 戻り値: (items, テロップ件数)
@@ -2586,7 +2628,10 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
                             split_on_phrase_boundary=False,
                             carry_on_boundary_break=True,
                             pause_basis=_PAUSE_BASIS_EFFECTIVE,
-                            measure=None, max_lines=0):
+                            cut_break_min_removed_sec=0.0,
+                            cut_break_min_chars=None,
+                            cut_carry_max_sec=0.0,
+                            measure=None, max_lines=0, stats=None):
     out = []
     buf = []          # 現在のテロップへ積んだ単語
     buf_len = 0       # 積んだ本文の文字数 (改行記号は数えない)
@@ -2594,23 +2639,49 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
     last_cut = None   # 直前語が属したカット番号
     last_end = None   # 直前語の終了 (素材時間)
     cursor = 0        # keep_segments の走査位置
+    cut_breaks = 0    # カット境界で切った件数 (ログ用 / 20261203 R1)
+    phrase_carries = 0  # カット境界で文節境界へ戻した件数 (20261203b R5)
+    carry_skipped = 0   # 上限 (cut_carry_max_sec) で見送った件数 (同)
+    # buf の先頭にある「長さの予算に数えない語」の数 (R5 / 20261203b §12.2)
+    #
+    # R5 で繰り越した語を下限・上限の判定へ数えると、次のテロップが下限 16 文字と
+    # 上限幅に達するのが 1〜2 文字ぶん早まり、**もっと後ろの区切りが 1 語ぶん前へ
+    # 動く** (実測: ノード数 4.6% / 開始位置 2.0%。半分はカット頭以外へ)。
+    # 既存のノード開始位置を動かさないため、R5 の繰り越し分だけ予算から外す。
+    # (over / ver14 R2 の繰り越しは従来どおり数える。挙動を変えないため)
+    carry_n = 0
     # 間をどの時間で測るか (R1 / §1.3)。keep_segments が無い = 何も取り除いて
     # いないため、実効の間と素材時間は同じ値になる (安全に従来へ落ちる)。
     effective_pause = (
         str(pause_basis or _PAUSE_BASIS_EFFECTIVE).strip().lower()
         != _PAUSE_BASIS_SOURCE) and bool(keep_segments)
+    # カット境界の区切りに使う下限文字数 (未指定なら本文の下限と同じ / 20261203 §3.2)
+    cut_break_chars = (int(cut_break_min_chars)
+                       if cut_break_min_chars not in (None, "")
+                       else int(min_chars))
+    cut_break_removed = float(cut_break_min_removed_sec or 0.0)
 
     # 積んだ単語を 1 本のテロップとして確定する。
     # keep に単語を残して返すと、その語は次のテロップの先頭へ繰り越される (G3)。
-    def flush(keep=0):
-        nonlocal buf, buf_len, buf_item
+    #
+    # carry_span を渡すと、繰り越す語を**その区間 (= 次のカット) の中へ寄せる**
+    # (R5 / docs/error/20261203b/resolve.md §3.2)。本文だけが次のテロップへ移り、
+    # 時刻は動かない。これをしないと繰り越した語 (= 直前のカットの語) の時刻で
+    # 次のテロップの開始が前のカットの中へ戻る (ver8 resolve6 §2-1)。
+    def flush(keep=0, carry_span=None):
+        nonlocal buf, buf_len, buf_item, carry_n
         carried = buf[len(buf) - keep:] if keep > 0 else []
+        if carried and carry_span is not None:
+            carried = [_clamp_word_to_cut(w, carry_span) for w in carried]
         head = buf[:len(buf) - keep] if keep > 0 else buf
         item = _item_from_words(head, wrap, buf_item)
         if item is not None:
             out.append(item)
         buf = list(carried)
-        buf_len = sum(len(str(w.get("text", "")).strip()) for w in buf)
+        # R5 の繰り越し分は長さの予算に数えない (§12.2)
+        carry_n = len(buf) if (buf and carry_span is not None) else 0
+        buf_len = sum(len(str(w.get("text", "")).strip())
+                      for w in buf[carry_n:])
         buf_item = buf_item if buf else None
 
     for item in (items or []):
@@ -2633,8 +2704,9 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
                 continue
             if buf:
                 # B1: 上限超過 (下限未達でも切る。上限は絶対)
-                over = not _fits_within(buf_len, text, max_chars, measure, buf,
-                                        wrap=wrap, max_lines=max_lines)
+                over = not _fits_within(buf_len, text, max_chars, measure,
+                                        buf[carry_n:], wrap=wrap,
+                                        max_lines=max_lines)
                 # B4: 取り除かれた無音が長い (文脈が切れている)
                 # ここだけは**素材時間**で測る。「取り除かれた量がこれを超えたら
                 # 文脈が切れた」という設定であり、消えた量を見るのが定義である
@@ -2648,15 +2720,31 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
                 # 既定の組み合わせ (最小無音 0.60s / split_max_pause_sec 1.0s) では
                 # 1 秒以上消したカット境界で必ず torn が立ち、下限文字数を飛び越えて
                 # 語の途中で切れていた (§1.1)。
+                kept_pause = (
+                    _kept_between(keep_segments, last_end, float(word["start"]),
+                                  max(int(last_cut or 0), 0))
+                    if last_end is not None and keep_segments else src_pause)
                 if last_end is None or not effective_pause:
                     pause = src_pause
                 else:
-                    pause = _kept_between(keep_segments, last_end,
-                                          float(word["start"]),
-                                          max(int(last_cut or 0), 0))
-                enough = buf_len >= min_chars
+                    pause = kept_pause
+                # 取り除かれた無音の量 (= 素材の間 − Timeline に残る間)。
+                # pause_basis に関わらず常に求める。カット境界が「本物の発話の
+                # 切れ目」かどうかを測れる唯一の量であるため (20261203 R1 / §3.1)。
+                removed_pause = max(src_pause - kept_pause, 0.0)
                 # B2: 別のカットへ移った (= カット頭から次のテロップが始まる)
                 crossed = cut != last_cut
+                # カット境界が「本物の発話の切れ目」か (20261203 R1 / §3.2)。
+                # 無音カットが取り除いたのは**実際の沈黙**であり、視聴者に間が
+                # 見えないだけで話者はそこで喋り終えている。取り除いた量が多ければ
+                # 発話は切れたとみなし、少なければ (0.60s の最小無音際の浅い切れ目)
+                # まだ発話中とみて従来どおり繋ぐ。
+                cut_break = (crossed and cut_break_removed > 0
+                             and removed_pause >= cut_break_removed)
+                # 下限文字数。カット境界の区切りだけ別の下限を使える (§3.2)。
+                # ここで下限を掛けるのが 2026-10-23 の torn との違いで、
+                # torn は下限を無視したため 1 文字のテロップを作っていた。
+                enough = buf_len >= (cut_break_chars if cut_break else min_chars)
                 # B3: 直前語が文末記号で終わる
                 ended = break_on_sentence_end and _ends_sentence(buf[-1])
                 # G2: 語間 (ポーズ) で切る / 間が無いなら切らない。
@@ -2664,7 +2752,12 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
                 # 文字数と記号だけで切ると編集都合の区切りになる
                 # (docs/quality/resolve1.md §3.3 C2)。
                 paused = split_min_pause_sec > 0 and pause >= split_min_pause_sec
-                glued = merge_max_pause_sec > 0 and pause < merge_max_pause_sec
+                # 間が無いなら繋ぐ。ただし**本物の発話の切れ目では繋がない**
+                # (20261203 R1)。実効の間はカット境界では構造的に 0 へ寄るため、
+                # これを外さないと crossed / ended / boundary が全部打ち消される。
+                glued = (merge_max_pause_sec > 0
+                         and pause < merge_max_pause_sec
+                         and not cut_break)
                 # 間が無いなら記号・カット境界でも繋ぐ (上限と B4 は絶対)
                 soft = (crossed or ended or boundary or paused) and not glued
                 # 下限文字数に達していなくても、これだけ間が空いたら必ず切る。
@@ -2673,6 +2766,9 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
                 # (実測: 17 文字のテロップが 76.8 秒 / docs/quality/kensyou)。
                 torn = split_max_pause_sec > 0 and pause >= split_max_pause_sec
                 if over or far or torn or (enough and soft):
+                    # R1 だけで増えた区切りを数える (ログで効果を測る / §8)
+                    if cut_break and enough and soft and not (over or far or torn):
+                        cut_breaks += 1
                     # G3: 上限超過で切るときは文節境界まで戻す。
                     # 単語境界で切ると文の途中で切れ、手で分割し直すことになる。
                     #
@@ -2685,6 +2781,15 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
                     #                   音と合わなくなる
                     #   ended        … 文末記号で既に切り口が整っている
                     #   far          … 取り除いた無音が長い (文脈が切れている)
+                    #
+                    # R5 (20261203b §3): **cut_break も戻す対象へ含める**。
+                    # 20261203 R2 でここを外していたのは、繰り越した語の時刻が
+                    # 直前のカットの中にあり、次のテロップの開始がカット頭より
+                    # 前へ戻るためだった (ver8 resolve6 §2-1)。R5 は繰り越した語を
+                    # **次のカット頭へ寄せる** (flush の carry_span) のでその問題は
+                    # 起きない。外したままだと Whisper がトークンで分けた語
+                    # (例 ["ア", "シスト"]) の頭 1〜2 文字が前のテロップの末尾に
+                    # 残る (実測 60 境界のうち 34 箇所 / 読めない破片 19 箇所)。
                     boundary_break = ((crossed or boundary)
                                       and not paused and not ended
                                       and not torn and not far)
@@ -2692,7 +2797,19 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
                                           and carry_on_boundary_break)
                     keep = (_phrase_carry(buf, wrap)
                             if carry_here and split_on_phrase_boundary else 0)
-                    flush(keep=keep)
+                    # カット境界では「置いていく音の長さ」で上限を掛ける (§3.3)。
+                    # 繰り越した語の音は直前のカットに残るため、長い文節を
+                    # 繰り越すと「聞こえているのに出ていない」区間ができる。
+                    carry_span = None
+                    if keep and cut_break:
+                        limited = _limit_cut_carry(buf, keep, cut_carry_max_sec)
+                        if limited:
+                            carry_span = keep_segments[cut]
+                            phrase_carries += 1
+                        else:
+                            carry_skipped += 1
+                        keep = limited
+                    flush(keep=keep, carry_span=carry_span)
             if not buf:
                 buf_item = item
             buf.append(word)
@@ -2701,6 +2818,10 @@ def regroup_items_by_length(items, keep_segments, wrap=None,
             last_cut = cut
             last_end = float(word["end"])
     flush()
+    if stats is not None:
+        stats["cut_breaks"] = cut_breaks
+        stats["phrase_carries"] = phrase_carries
+        stats["carry_skipped"] = carry_skipped
     return out, len(out)
 
 
@@ -2783,6 +2904,19 @@ def _phrase_carry(buf, wrap=None):
     if carry >= len(buf):
         return 0
     return carry
+
+
+# カット境界での繰り越しを「置いていく音の長さ」で絞る (R5 / 20261203b §3.3)
+#
+# 繰り越した語の音は直前のカットに残り、文字だけが次のテロップへ移る。
+# 上限を超えるなら繰り越さない (= 従来どおり語境界で切る)。
+# 戻り値: 繰り越してよい語数 (0 = 繰り越さない)
+def _limit_cut_carry(buf, keep, max_sec):
+    if max_sec <= 0 or keep <= 0:
+        return 0
+    carried = buf[len(buf) - keep:]
+    span = float(buf[-1]["end"]) - float(carried[0]["start"])
+    return keep if span <= max_sec + _EPS else 0
 
 
 # 詰めた軸の時刻を含むカットの番号を返す (カットの外なら None)
@@ -2970,6 +3104,11 @@ def recognize_for_timeline(context, keep_segments):
             min_chars = max(min(min_chars, max_chars), 0)
             # 1 本のテロップに使える幅 = 1 行の幅 × 最大行数 (G5)
             item_measure = measure.scaled(max_lines)
+            # カット境界を区切りとして扱う閾値 (R1 / docs/error/20261203/resolve.md §3)。
+            # 「取り除いた無音がこれ以上なら発話は切れた」。0 で無効 = ver14 の挙動。
+            cut_break_sec = float(eff_cfg.get(
+                "cut_break_min_removed_sec", _DEFAULT_CUT_BREAK_MIN_REMOVED_SEC))
+            regroup_stats = {}
             timeline_items, count = regroup_items_by_length(
                 timeline_items, keep_segments, wrap=_refine,
                 min_chars=min_chars, max_chars=max_chars,
@@ -2992,23 +3131,48 @@ def recognize_for_timeline(context, keep_segments):
                 # 語間を実効の間で測る (R1 / ver14)
                 pause_basis=str(eff_cfg.get("pause_basis",
                                             _PAUSE_BASIS_EFFECTIVE)),
+                # カット境界は「取り除いた無音の量」で切る (R1 / 20261203)
+                cut_break_min_removed_sec=cut_break_sec,
+                cut_break_min_chars=eff_cfg.get("cut_break_min_chars"),
+                # カット境界でも文節境界まで戻す (R5 / 20261203b §3)。
+                # 上限は「直前のカットへ置いていく音の長さ」(秒)。
+                cut_carry_max_sec=_to_float(
+                    eff_cfg.get("cut_carry_max_sec"),
+                    _DEFAULT_CUT_CARRY_MAX_SEC),
                 measure=item_measure,
                 # 折り返した結果の行数でも上限を見る (H1 / §12.4)
-                max_lines=max_lines)
+                max_lines=max_lines,
+                stats=regroup_stats)
             # 間の基準をログへ明記する (R1 / ver14 resolve1 §8)。
             # 「実効」= 無音カットで取り除いた分を引いた間で判定している。
             basis = ("実効"
                      if str(eff_cfg.get("pause_basis",
                                         _PAUSE_BASIS_EFFECTIVE)).strip().lower()
                      != _PAUSE_BASIS_SOURCE else "素材")
+            # カット境界で切った件数も出す (R1 の効き / 20261203 §8)
+            cut_break_note = (
+                f" / カット頭で切った {regroup_stats.get('cut_breaks', 0)} 件 "
+                f"(取り除いた無音 {cut_break_sec:.2f}s 以上)"
+                if cut_break_sec > 0 else " / カット頭で切る=無効")
+            # 語の途中で割れるのを防いだ件数 (R5 / 20261203b §5)。0 件でも出す。
+            # 「見送った件数」が出ていれば、上限を上げるかどうかを動画を見ずに
+            # 判断できる (「効いていない」と「戻し先が無い」も区別できる)。
+            carry_sec = _to_float(eff_cfg.get("cut_carry_max_sec"),
+                                  _DEFAULT_CUT_CARRY_MAX_SEC)
+            cut_break_note += (
+                f" / 文節境界へ戻した {regroup_stats.get('phrase_carries', 0)} 件 "
+                f"(上限 {carry_sec:.2f}s で見送った "
+                f"{regroup_stats.get('carry_skipped', 0)} 件)"
+                if carry_sec > 0 else " / 文節境界へ戻す=無効")
             _logger.info(
                 "テロップ単位を再構成: %d 件 (下限 %d 文字 / 上限 %s / "
-                "間で切る %.2fs / 繋ぐ %.2fs / 間の基準=%s)",
+                "間で切る %.2fs / 繋ぐ %.2fs / 間の基準=%s%s)",
                 count, min_chars,
                 f"{item_measure.limit:.0f}px" if item_measure.mode == "width"
                 else f"{max_chars} 文字",
                 float(eff_cfg.get("split_min_pause_sec", 0.0)),
-                float(eff_cfg.get("merge_max_pause_sec", 0.0)), basis)
+                float(eff_cfg.get("merge_max_pause_sec", 0.0)), basis,
+                cut_break_note)
         else:
             # カットごとに必ず 1 本 (第2部 R1 / 旧挙動への退路)
             timeline_items, added = split_items_by_keep_segments(

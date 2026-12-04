@@ -1195,4 +1195,82 @@ CATALOG = {
     '構成案に使える区間がありません。': 'The video plan has no usable section.',
     '構成案の形が正しくありません。': 'The video plan has an invalid shape.',
     '構成案の target が不正です。': 'The video plan target is invalid.',
+
+    # 必ず残す区間 (ver15 resolve1)
+    'リアクション': 'Reaction',
+    'キル': 'Kill',
+    'デス': 'Death',
+    '交戦': 'Fight',
+    'スタート': 'Start',
+    'ゴール': 'Finish',
+    'クラッシュ': 'Crash',
+    '危険': 'Close call',
+    '映像イベントの応答に events がありません。': 'The video event response has no events.',
+
+    # 実行前の指示 (ver16 resolve1)
+    'AI への指示': 'Instructions for the AI',
+    'この配信をどう編集してほしいか、編集の指示だけを書いてください。\n'
+    '空のままでよければ、そのまま OK を押します。':
+        'Write how you want this stream edited. Editing instructions only.\n'
+        'If you have none, just press OK.',
+    '例: クラッシュした場面を優先して、テロップは少なめで':
+        'e.g. Favor the crash moments, and keep the captions light',
+    '確認中…': 'Checking...',
+    '{limit} 文字以内で書いてください (今 {length} 文字)。':
+        'Please keep it within {limit} characters (now {length}).',
+    '編集の指示として受け取れませんでした: {reason}\n'
+    '編集してほしいことを書くか、空にして OK を押してください。':
+        'This could not be taken as an editing instruction: {reason}\n'
+        'Write what you want edited, or clear the box and press OK.',
+    '編集の指示ではありません。': 'This is not an editing instruction.',
+    '指示を受け取れなかったため、このまま指示なしで続けます。':
+        'The instruction could not be accepted, so we continue without one.',
+    '指示を確認できなかったため、指示なしで続けます。':
+        'The instruction could not be checked, so we continue without one.',
+    '指示を確認できませんでした。': 'The instruction could not be checked.',
+    'AI へ問い合わせできませんでした。': 'The AI could not be reached.',
+    '実行前に入力した編集の指示文': 'The editing instruction you type before a run',
+    '規則なし': 'no rules',
+    '当てるものなし': 'nothing to apply',
+    '規則 {n} 件': '{n} rules',
+    '保護 {action}': 'keep ranges: {action}',
+    '設定変更 {n} 件': '{n} setting changes',
+    '次回以降も保存': 'saved for next time',
+
+    # 設定変更の許可 (ver16 resolve1 §6.2)
+    '設定を変更します': 'Changing a setting',
+    'ご指示は設定の変更で実現できます。\n'
+    '次のとおり変更してよろしいですか。':
+        'Your instruction can be met by changing a setting.\n'
+        'May we make the following changes?',
+    '次回以降もこの設定のままにする (設定を保存します)':
+        'Keep this setting from now on (saves the setting)',
+    'チェックを入れなければ、この実行のあいだだけ変更します。':
+        'Without the check, the change applies to this run only.',
+    '※ この実行のあいだだけ変更します。': 'Note: the change applies to this run only.',
+    '変えずに続ける': 'Continue without changing',
+    '許可する': 'Allow',
+
+    # 変えられる設定の説明名 (ver16 resolve1 §6.1)
+    '作る出力先': 'Outputs to build',
+    'テロップの扱い': 'How captions are handled',
+    '効果音を入れる': 'Add sound effects',
+    '仕上がりのレビューを行う': 'Review the result',
+    '静止画を見て判断する': 'Look at still frames to decide',
+    'テロップを付ける': 'Add captions',
+    '無音をカットする': 'Cut silence',
+    'クリップを 1 本へ結合する': 'Join the clips into one',
+    '必ず残す区間を作る': 'Build must-keep ranges',
+    '切り抜き候補の数': 'Number of clip candidates',
+    '完成尺の下限 ({target})': 'Minimum length ({target})',
+    '完成尺の上限 ({target})': 'Maximum length ({target})',
+    'シーン数の上限 ({target})': 'Maximum number of scenes ({target})',
+    'YouTube 横': 'YouTube landscape',
+    'YouTube ショート': 'YouTube Shorts',
+    '本文も AI に任せる': 'Let the AI write the text too',
+    '見た目だけ付ける': 'Style only',
+    '触らない': 'Leave alone',
+    'する': 'yes',
+    'しない': 'no',
+    '秒': 'sec',
 }

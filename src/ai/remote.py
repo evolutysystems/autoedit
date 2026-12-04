@@ -33,6 +33,12 @@ _ROLE_TO_WIRE = {
     "review": "review",
     "profile": "profile",
     "classify": "classify",
+    # 映像イベント検出 (ver15 resolve1 §6.3)。サーバーが許可するまでは
+    # event_scan.py が sceneEval として送る (scene_scan と同じ退避)。
+    "event_scan": "eventScan",
+    # 利用者の指示の判定 (ver16 resolve1 §4.2)。許可されるまでは
+    # user_request.py が classify として送る。
+    "request": "request",
 }
 
 
