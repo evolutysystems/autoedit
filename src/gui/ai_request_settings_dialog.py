@@ -27,15 +27,19 @@ _DIALOG_MIN_WIDTH = 460
 
 class AiRequestSettingsDialog(QDialog):
 
-    # changes      : ai/user_request.SettingChange の一覧 (1 件以上)
+    # changes      : ai/user_request.SettingChange の一覧 (0 件でもよい)
     # allow_persist: 「次回以降も」を出すか (ai.request.allow_persist)
     # persist_default: そのチェックの初期状態 (ai.request.persist_default)
+    # keep_text    : 「必ず残す区間」の規則を変える指示 (形 B) の説明文
+    #                (ver17 resolve1 §5.2)。利用者から見ると設定変更と同じ重さが
+    #                あるため、形 C と同じ 1 枚に並べて許可を取る。
     def __init__(self, changes, allow_persist=True, persist_default=False,
-                 parent=None):
+                 parent=None, keep_text=""):
         super().__init__(parent)
         self.setWindowTitle(tr("設定を変更します"))
         self.setMinimumWidth(_DIALOG_MIN_WIDTH)
         self._changes = list(changes or [])
+        self._keep_text = str(keep_text or "")
         self.persist_check = None
         theme.install_window_background(self)
         self._build_ui(bool(allow_persist), bool(persist_default))
@@ -53,6 +57,10 @@ class AiRequestSettingsDialog(QDialog):
             table.addWidget(QLabel(tr("{before} → {after}",
                                       before=change.before_text(),
                                       after=change.after_text())), row, 1)
+        # 形 B (必ず残す区間の規則) も同じ表へ並べる (ver17 resolve1 §5.2)
+        if self._keep_text:
+            table.addWidget(QLabel(tr("必ず残す区間")), len(self._changes), 0)
+            table.addWidget(QLabel(self._keep_text), len(self._changes), 1)
         root.addLayout(table)
 
         if allow_persist:

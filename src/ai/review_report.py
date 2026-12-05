@@ -89,13 +89,20 @@ def write_html(content, dest):
 # keeps : カテゴリー規則の保護区間 (ver15 resolve1 §7.4)。
 #         「なぜ尺が伸びたのか」が後から分かるように表紙へ出す。
 # request: 利用者が実行前に入力した指示 (ai/user_request.Directive / ver16 §7.2)
+# fixed / missing / achievement は利用者の指示の扱い (ver17 resolve1 §11)。
+#   fixed       … 秒へ割り付いた「必ず残す区間」
+#   missing     … 割り付かなかった語とその理由 (利用者が指示を書き直せるように)
+#   achievement … request_spans.achievement の 6 つの数
 def build_html(plan, video_plan=None, scenes=None, issues=None, checks=None,
                notes=None, images=None, settings=None, source=None,
-               generated_at="", keeps=None, category=None, request=None):
+               generated_at="", keeps=None, category=None, request=None,
+               fixed=None, missing=None, achievement=None):
     parts = ["<html><head><meta charset=\"utf-8\"><style>", _CSS,
              "</style></head><body>"]
     parts.append(_cover(plan, source, generated_at, keeps=keeps, category=category,
                         request=request))
+    # 指示の扱いは**総評より先**に出す (利用者がまず知りたいのはここである / §11)
+    parts.append(_request_section(fixed, missing, achievement))
     parts.append(_overview(issues, video_plan))
     parts.append(_sections_table(plan, video_plan))
     parts.append(_scenes_table(scenes))
@@ -198,6 +205,48 @@ def _overview(issues, video_plan):
 
     return "<h2>総評</h2>" + "".join(
         "<p>{0}</p>".format(_esc(line)) for line in lines)
+
+
+# ---- 指示の扱い (ver17 resolve1 §11) ------------------------------------
+#
+# **割り付かなかった要求とその理由**を必ず書く。利用者が「次はこう書けばよい」と
+# 分かるようにするための節であり、実現度の数と合わせて 1 か所にまとめる。
+_MISSING_REASONS = {
+    "no_match": "この配信の場面と名前が一致しませんでした",
+    "outside": "指定された時刻が配信の外でした",
+    "length": "完成尺に収まらないため「優先」として扱いました",
+}
+
+
+def _request_section(fixed, missing, achievement):
+    items = [item for item in (fixed or []) if isinstance(item, dict)]
+    gaps = [item for item in (missing or []) if isinstance(item, dict)]
+    if not items and not gaps and not achievement:
+        return ""
+    rows = []
+    for item in items:
+        rows.append("<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>".format(
+            _esc(_text(item.get("label")) or "(名前なし)"),
+            _esc(_range(item.get("start"), item.get("end"))),
+            _esc("{0:.0f} 秒".format(max(float(item.get("end", 0.0))
+                                        - float(item.get("start", 0.0)), 0.0)))))
+    for item in gaps:
+        rows.append("<tr><td>{0}</td><td>-</td><td>{1}</td></tr>".format(
+            _esc(_text(item.get("value")) or "(名前なし)"),
+            _esc(_MISSING_REASONS.get(str(item.get("why", "")),
+                                      "割り付けられませんでした"))))
+    out = ["<h2>指示の扱い</h2>"]
+    if achievement:
+        out.append("<p>{0}</p>".format(_esc(
+            "要求 {wanted} 件 / 割付 {matched} 件 {matched_sec:.0f} 秒"
+            " / 構成に残った {planned} 件 {planned_sec:.0f} 秒"
+            " / 出力 {output_sec:.0f} 秒 (実現率 {rate:.0%})"
+            " / 差し戻し {restored} 件".format(**achievement))))
+    if rows:
+        out.append("<table><tr><th>指示</th><th>区間</th><th>結果</th></tr>"
+                   + "".join(rows) + "</table>")
+
+    return "".join(out)
 
 
 # ---- 構成の表 ------------------------------------------------------------

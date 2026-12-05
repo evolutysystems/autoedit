@@ -65,7 +65,12 @@
        配信カテゴリー別の「必ず残す区間」(ver15 / 2026-12-03) も同じ付録の
        <strong>B.8</strong> にある。うちカテゴリー取得と音のリアクションによる保護は
        AI を使わずに効く (付録 B.6 の R7 / R8)。
-       実行前に受け取る利用者の指示 (ver16 / 2026-12-03) は <strong>B.9</strong> にある。</p>
+       実行前に受け取る利用者の指示 (ver16 / 2026-12-03) は <strong>B.9</strong> にある。
+       <strong>AI への指示を最優先に置く処理順</strong> (ver17 / 2026-12-04) は
+       <strong>B.10</strong> — 優先順位は ① 利用者の指示 → ② カテゴリー別 → ③ 機械式で、
+       名指しされた区間が先に枠を取る。うち候補の目標尺 (<code>archive.scoring.target_mode</code>)
+       と名指しの区間を保護から外すこと (<code>archive.keep_rules.exclude_fixed</code>) は
+       AI を使わない実行でも効く (本文 6.3 / 付録 B.6 の R9)。</p>
 </section>
 
 <section id="flow">

@@ -78,7 +78,7 @@ class ReviewResult:
 # provider  : None ならレビューしない (機械の検査だけ行う)
 # input_path: フレームを抜く元 VOD ("" なら画像なし)
 def review(plan, bundle, scenes, provider, settings, target, input_path="",
-           workdir="", report=None, extract=None, cancel_cb=None):
+           workdir="", report=None, extract=None, cancel_cb=None, fixed=None):
     cfg = ai_config.ai_config(settings)["review"]
     report = report if report is not None else PlanReport()
     checks = qa_checks(plan, settings, target,
@@ -103,7 +103,10 @@ def review(plan, bundle, scenes, provider, settings, target, input_path="",
             # 直すところが無い = そこで止める (無駄に回さない)。
             done = round_index + 1
             break
-        current, taken = apply_issues(current, chosen, settings, report)
+        current, taken = apply_issues(current, chosen, settings, report,
+                                      # 利用者が名指しした区間は触らせない (§7.3)
+                                      fixed=(fixed if fixed is not None
+                                             else getattr(bundle, "fixed", None)))
         applied.extend(taken)
         done = round_index + 1
         if not taken:
@@ -318,11 +321,18 @@ def select_issues(issues, settings):
 #
 # **決定的な操作だけを行う。** 当てられない指摘は当てずに記録へ残す
 # (無理に解釈して別の編集をしない)。
-def apply_issues(plan, issues, settings, report=None):
+# fixed: 利用者が名指しした必ず残す区間 [{"start","end"}] (ver17 resolve1 §7.3)。
+#        この区間に掛かるシーンへの trim / drop / reorder は**採用しない**。
+#        指摘そのものは残す (読み物に出る) が、計画は書き換えない。
+def apply_issues(plan, issues, settings, report=None, fixed=None):
     report = report if report is not None else PlanReport()
     updated = copy.deepcopy(plan)
     applied = []
     for issue in issues:
+        if _protects_fixed(updated, issue, fixed):
+            report.add("P4", issue["id"], plan_schema.ACTION_DROP,
+                       "fixed_protected {0}".format(issue["fix"]["op"]))
+            continue
         if _apply_one(updated, issue, settings, report):
             applied.append(issue)
         else:
@@ -330,6 +340,34 @@ def apply_issues(plan, issues, settings, report=None):
                        issue["fix"]["op"])
 
     return updated, applied
+
+
+# 指摘が「利用者が名指しした区間」を削る・落とす・並べ替えるものか (§7.3)。
+#
+# 優先①を後段が書き換えないための歯止めである。レビューは良い指摘をするが、
+# 「40 分のセッションは長いので詰める」のような指摘は指示と正面から衝突する。
+_FIXED_BLOCKED_OPS = ("trim", "drop", "reorder")
+
+
+def _protects_fixed(plan, issue, fixed):
+    ranges = [(float(item.get("start", 0.0) or 0.0), float(item.get("end", 0.0) or 0.0))
+              for item in (fixed or [])
+              if float(item.get("end", 0.0) or 0.0) > float(item.get("start", 0.0) or 0.0)]
+    if not ranges:
+        return False
+    fix = issue.get("fix") or {}
+    if str(fix.get("op", "")) not in _FIXED_BLOCKED_OPS:
+        return False
+    if str(fix.get("op", "")) == "reorder":
+        # 並べ替えは**計画全体**に掛かるため、固定区間があるときは当てない
+        return True
+    scene = _scene_of(plan, fix.get("target") or issue.get("scene_id"))
+    if scene is None:
+        return False
+    start = float(scene.get("source_start", 0.0) or 0.0)
+    end = float(scene.get("source_end", 0.0) or 0.0)
+
+    return any(end > low and start < high for low, high in ranges)
 
 
 def _apply_one(plan, issue, settings, report):

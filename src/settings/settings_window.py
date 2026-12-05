@@ -1362,6 +1362,10 @@ DEFAULT_SETTINGS = {
             # 目標素材尺 = ai.plan の最長 min_sec ÷ 残存率 × これ。
             # 構成 (③') が「選ぶ」余地を残すため 1.0 より大きくする。
             "target_headroom": 2.0,
+            # 目標素材尺の決め方 (ver17 resolve1 §4.5 / §9)。
+            #   "remaining" : 利用者が名指しした区間を引いた**残り枠**で決める (既定)
+            #   "absolute"  : 従来どおり完成尺の下限をそのまま割り戻す (切り戻し)
+            "target_mode": "remaining",
             "loud_percentile": 0.8,     # 大声セル判定 (max_db の上位分位)
             "silence_ratio_threshold": 0.6,  # 無音セル判定 (無音率がこれ以上)
             # 特徴抽出の方式 (resolve3 R5)
@@ -1813,6 +1817,12 @@ DEFAULT_SETTINGS = {
             # 回答 Q11: 構成案は 1 案
             "variants": 1,
             "allow_reuse_scene": True,
+            # 保護区間を覆う側へシーンを広げるか (V16)。
+            # **既定 false** = 広げない (docs/error/20261204/resolve.md R1)。
+            "cover_protect": False,
+            # 同じ区間になったシーンの畳み込み (V17 / 同 R2)
+            "dedupe": {"enabled": True, "min_sec": 120, "eps_sec": 0.05,
+                       "overlap_ratio": 0.5},
         },
         # 回答 Q9: SE プリセットの既定は空 (登録まで適用しない)
         "sounds": {"enabled": True, "presets": {}},
@@ -1850,6 +1860,9 @@ DEFAULT_SETTINGS = {
                            "surprise": 0.15, "clarity": 0.05, "shareability": 0.10,
                            "drop_risk": -0.25},
             },
+            # 素材の地図 (ver17 resolve1 §3)。同じ応答へ同梱するので費用は増えない。
+            # 場面の名指し (「予選を残して」) を秒へ結び付けるために使う。
+            "map": {"enabled": True, "max_segments": 40, "min_segment_sec": 60},
         },
         # 利用者が実行前に入力した指示 (ver16 resolve1 §8)。
         # 実行ボタンの直後に 1 枚のダイアログを出し、入力された文を**その 1 回の実行**
@@ -1866,6 +1879,25 @@ DEFAULT_SETTINGS = {
             "persist_default": False,    # そのチェックの初期状態 (既定は外す)
             "allow_keep_override": True,  # 保護規則の上書き (形 B) を受けるか
             "on_error": "ignore",        # 判定に失敗したとき (ignore / stop)
+            # 区間の名指し (形 D / ver17 resolve1 §9)。
+            # enabled = false で ver16 と完全に同じ動きへ戻る
+            "spans": {
+                "enabled": True,
+                "max_spans": 8,
+                "ask_ai": True,              # 当たらない語を AI へ 1 回聞く
+                "confirm": True,             # 見つからない / 尺超過の確認
+                "on_not_found": "ask",       # ask / ignore / stop
+                "max_fixed_ratio": 0.8,      # 全長に対する fixed の上限
+                "apply_to": ["youtube_long"],
+                "protect_silence_cut": True,  # fixed へ無音カットを掛けない
+                "aliases": {
+                    "予選": ["qualifying", "qualify", "q1", "q2", "q3"],
+                    "決勝": ["race", "final", "feature race"],
+                    "スプリント": ["sprint"],
+                    "フリー走行": ["practice", "free practice", "fp1", "fp2",
+                               "fp3"],
+                },
+            },
         },
         # 映像イベント検出 (ver15 resolve1 §6.3)。
         # 採点スイープ (scan) の 30 秒間隔フレームでは「キルした瞬間」

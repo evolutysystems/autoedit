@@ -144,6 +144,20 @@ KEEP_DROP_KINDS = "drop_kinds"
 KEEP_ONLY_KINDS = "only_kinds"
 KEEP_ACTIONS = (KEEP_OFF, KEEP_DROP_KINDS, KEEP_ONLY_KINDS)
 
+# 場面・セッション・時刻を名指しした指示 (形 D / ver17 resolve1 §4.1)。
+# 「予選とスプリント決勝を残す」のような指示はここへ来る。形 B (keep) は
+# **出来事の種類**だけを扱い、区間の名指しは形 D が受ける。
+SPAN_KEEP_FULL = "keep_full"   # その区間ごと残す (優先① / 無音カットも掛けない)
+SPAN_DROP = "drop"             # その区間ごと使わない
+SPAN_PREFER = "prefer"         # 優先するが尺の都合で削ってよい (text_rules へ落ちる)
+SPAN_ACTIONS = (SPAN_KEEP_FULL, SPAN_DROP, SPAN_PREFER)
+
+# 区間の指し方 (§4.1)
+MATCH_NAME = "name"            # 素材の地図の label と突き合わせる
+MATCH_TIME = "time"            # start / end を直接指す
+MATCH_KIND = "kind"            # 地図の kind (match / talk …) で指す
+MATCH_BYS = (MATCH_NAME, MATCH_TIME, MATCH_KIND)
+
 
 # 記録 1 件。where は "scenes[2].role" のような位置、detail は数値や列挙値だけ。
 def note(check, where, action, detail=""):
@@ -1038,6 +1052,19 @@ def user_request_schema(max_reason_chars=DEFAULT_MAX_REASON_CHARS, max_rule_char
         "value": {"type": "string"},
         "why": reason,
     }, ("key", "value"))
+    # 形 D (ver17 resolve1 §4.1)。区間の名指しはここへ来る。
+    # by="name" のとき value は地図の見出しの語、by="time" のとき start / end を使う。
+    match = _obj({
+        "by": {"type": "string"},
+        "value": {"type": "string"},
+        "start": _num(0),
+        "end": _num(0),
+    }, ("by",))
+    span = _obj({
+        "action": {"type": "string"},
+        "match": match,
+        "why": reason,
+    }, ("action", "match"))
 
     return _obj({
         "verdict": {"type": "string"},
@@ -1045,6 +1072,7 @@ def user_request_schema(max_reason_chars=DEFAULT_MAX_REASON_CHARS, max_rule_char
         "text_rules": _array(rule),
         "keep": keep,
         "settings": _array(setting),
+        "spans": _array(span),
     }, ("verdict", "reason"))
 
 
@@ -1054,7 +1082,7 @@ def user_request_schema(max_reason_chars=DEFAULT_MAX_REASON_CHARS, max_rule_char
 # text_rules は件数と長さで切り、keep は決まった語だけを通す。
 # settings は**鍵の検査を user_request.py が行う** (許可リストを持つのがあちら)。
 def normalize_user_request(payload, max_rules=5, max_reason_chars=DEFAULT_MAX_REASON_CHARS,
-                           max_rule_chars=120, keep_kinds=()):
+                           max_rule_chars=120, keep_kinds=(), max_spans=8):
     notes = []
     data = payload if isinstance(payload, dict) else {}
     verdict = str(data.get("verdict", "") or "").strip().lower()
@@ -1065,7 +1093,7 @@ def normalize_user_request(payload, max_rules=5, max_reason_chars=DEFAULT_MAX_RE
     reason = str(data.get("reason", "") or "")[:limit]
 
     out = {"verdict": verdict, "reason": reason, "text_rules": [], "keep": None,
-           "settings": []}
+           "settings": [], "spans": []}
     if verdict != REQUEST_EDIT:
         return out, notes
 
@@ -1113,6 +1141,43 @@ def normalize_user_request(payload, max_rules=5, max_reason_chars=DEFAULT_MAX_RE
             continue
         out["settings"].append({"key": key, "value": raw.get("value"),
                                 "why": str(raw.get("why", "") or "")[:limit]})
+
+    # 形 D 区間の名指し (ver17 resolve1 §4.1)。
+    # **秒への突き合わせはここで行わない** (地図ができるのは VOD 取得後)。
+    # ここは「使える形になっているか」だけを見る。
+    for index, raw in enumerate(data.get("spans") or []):
+        where = "spans[{0}]".format(index)
+        if not isinstance(raw, dict):
+            notes.append(note("U5", where, ACTION_DROP, "type"))
+            continue
+        if len(out["spans"]) >= max(int(max_spans or 0), 0):
+            notes.append(note("U5", where, ACTION_DROP, "max_spans"))
+            continue
+        action = str(raw.get("action", "") or "").strip().lower()
+        if action not in SPAN_ACTIONS:
+            notes.append(note("U5", where + ".action", ACTION_DROP, action or "empty"))
+            continue
+        match = raw.get("match") if isinstance(raw.get("match"), dict) else {}
+        by = str(match.get("by", "") or "").strip().lower()
+        if by not in MATCH_BYS:
+            notes.append(note("U5", where + ".match.by", ACTION_DROP, by or "empty"))
+            continue
+        value = str(match.get("value", "") or "").strip()
+        start, end = _number(match.get("start")), _number(match.get("end"))
+        if by == MATCH_TIME:
+            # 時刻は両方そろって前後が正しいときだけ使う
+            if start is None or end is None or float(end) <= float(start):
+                notes.append(note("U5", where + ".match", ACTION_DROP, "time"))
+                continue
+        elif not value:
+            notes.append(note("U5", where + ".match.value", ACTION_DROP, "empty"))
+            continue
+        span = {"action": action, "match": {"by": by, "value": value},
+                "why": str(raw.get("why", "") or "")[:limit]}
+        if by == MATCH_TIME:
+            span["match"]["start"] = round(float(start), 3)
+            span["match"]["end"] = round(float(end), 3)
+        out["spans"].append(span)
 
     return out, notes
 
@@ -1237,8 +1302,18 @@ def scene_scan_schema(max_title_chars=DEFAULT_MAX_REASON_CHARS,
         "why": why_schema,
         "evidence": evidence,
     }, ("start", "end", "peak", "scores", "title_line", "why"))
+    # 素材の地図 (ver17 resolve1 §3.3)。**同じ呼び出しに同梱する**ので費用は増えない。
+    # label は画面に出ている語を写させる (作らせない)。
+    segment = _obj({
+        "start": _num(0),
+        "end": _num(0),
+        "label": title_schema,
+        "kind": {"type": "string"},
+        "confidence": _num(0, 1),
+    }, ("start", "end", "kind"))
 
-    return _obj({"moments": _array(moment)}, ("moments",))
+    return _obj({"moments": _array(moment), "segments": _array(segment)},
+                ("moments",))
 
 
 # 採点スイープの応答を正規化する。返り値は (山の一覧, 記録)。
@@ -1290,6 +1365,51 @@ def normalize_scan(payload, chunk_start, chunk_end, min_sec=0.0, max_sec=0.0,
         })
 
     return moments, notes
+
+
+# 場面の区切り (素材の地図) を正規化する。返り値は (区間の一覧, 記録)。
+#
+# moments と同じく**チャンクの外は捨てる** (見ていない場面の名前を作らせない)。
+# label は「画面に出ている語の写し」であり、空でもよい (kind だけ残る)。
+# 区間の数は max_segments で切る。重なりは _merge_segments が畳む。
+def normalize_segments(payload, chunk_start, chunk_end, max_segments=40,
+                       min_sec=0.0, max_label_chars=DEFAULT_MAX_REASON_CHARS):
+    notes = []
+    raw_segments = (payload or {}).get("segments") if isinstance(payload, dict) else None
+    if not isinstance(raw_segments, list):
+        return [], notes            # 地図が無くても採点は続ける (§3.5)
+
+    low, high = float(chunk_start), float(chunk_end)
+    out = []
+    for index, raw in enumerate(raw_segments):
+        where = "segments[{0}]".format(index)
+        if not isinstance(raw, dict):
+            notes.append(note("M1", where, ACTION_DROP, "type"))
+            continue
+        if len(out) >= max(int(max_segments or 0), 0):
+            notes.append(note("M1", where, ACTION_DROP, "max_segments"))
+            continue
+        start, end = _number(raw.get("start")), _number(raw.get("end"))
+        if start is None or end is None:
+            notes.append(note("M1", where, ACTION_DROP, "start/end"))
+            continue
+        start = max(min(float(start), high), low)
+        end = max(min(float(end), high), low)
+        if end - start <= max(float(min_sec or 0.0), 0.0):
+            notes.append(note("M2", where, ACTION_DROP, "range"))
+            continue
+        out.append({
+            "start": _round_sec(start),
+            "end": _round_sec(end),
+            "label": _shortened(raw.get("label"), max_label_chars, notes,
+                                where + ".label") or "",
+            "kind": str(raw.get("kind", "") or "").strip().lower() or "unknown",
+            "confidence": round(max(min(float(_number(raw.get("confidence")) or 1.0),
+                                        1.0), 0.0), 3),
+        })
+    out.sort(key=lambda item: item["start"])
+
+    return out, notes
 
 
 # 山の長さを min_sec〜max_sec へ収める。短すぎるものは落とす (切り出す意味が無い)。

@@ -121,9 +121,12 @@ class Materials:
 # duration_sec は元 VOD の尺。0 のときは plan の値を使い、どちらも無ければ V7 を飛ばす。
 # materials を渡すと素材の有無を見る (V8)。exists はファイルの実在確認 (テストで差し替える)。
 # keeps: カテゴリー規則の保護区間 [{"start","end",…}] (ver15 resolve1 §7.4)。
-#        シーンが保護区間を部分的に切っているときは覆う側へ広げる。
+#        シーンが保護区間を部分的に切っているときは覆う側へ広げる
+#        (既定では広げない / docs/error/20261204/resolve.md R1)。
+# fixed: 利用者が名指しした必ず残す区間 [{"start","end","label"}] (ver17 §7.3)。
+#        **落ちていたら差し戻し、縮められていたら戻す。** 上限 (V10) でも削らない。
 def validate(plan, duration_sec=0.0, settings=None, target=None, materials=None,
-             exists=None, kept_ratio=1.0, keeps=None):
+             exists=None, kept_ratio=1.0, keeps=None, fixed=None):
     cfg = ai_config.ai_config(settings)
     limits = _limits(settings, cfg, plan, target, kept_ratio=kept_ratio)
     normalized, notes = schema.normalize(plan, target=target,
@@ -142,6 +145,17 @@ def validate(plan, duration_sec=0.0, settings=None, target=None, materials=None,
                            keeps=keeps)
     if not scenes:
         raise AiPlanError(tr("EditPlan に使えるシーンがありません。"))
+    # V17 同じ区間になったシーンを畳む (docs/error/20261204/resolve.md R2)。
+    # **_fit_duration より前**に行う (畳んでから合計尺と本数を見る)。
+    scenes, remap = _dedupe_scenes(scenes, limits, report)
+    if remap:
+        _remap_scene_ids(normalized["subtitles"], remap, report, "subtitles")
+        _remap_scene_ids(normalized["sounds"], remap, report, "sounds")
+        normalized["subtitles"] = _dedupe_subtitles(normalized["subtitles"], report)
+    # 利用者が名指しした区間を差し戻す (ver17 resolve1 §7.2 / §7.3)。
+    # **畳んだ後・尺を収める前**に行う (順番は error/20261204 §6.3 で固定)。
+    # 先に差し戻すと、挿し直した区間が V17 で畳まれて消える順番が生まれる。
+    scenes = _restore_fixed(scenes, fixed, duration, limits, report)
     scenes = _fit_duration(scenes, limits, report)
     for position, scene in enumerate(scenes):
         scene["order"] = position + 1
@@ -168,14 +182,26 @@ def _check_scenes(scenes, duration, limits, materials, report, keeps=None):
         start = scene["source_start"]
         end = scene["source_end"]
 
-        # V16 保護区間を部分的に切っていたら覆う側へ広げる (ver15 resolve1 §7.4)。
-        # 「必ず残す」と決めた区間の途中でシーンを切ると、適用段で弾かれて
-        # 「適用できませんでした」が増えるだけなので、作る前に直す。
-        if protect:
+        # V16 保護区間を覆う側へ広げる (ver15 resolve1 §7.4)。
+        #
+        # **既定では行わない** (docs/error/20261204/resolve.md R1)。保護区間に掛かった
+        # シーンを 1 件ずつ全体へ広げると、同じ保護区間に 2 シーンが掛かったときに
+        # 「まったく同じ区間のシーン」が 2 本でき、同じ素材を 2 回切って同じ 12 分
+        # クリップが 2 本並ぶ (2026-12-04 の VOD 2948678747)。
+        # 保護は書き出し段 (clip_writer._protect_for_media → silence_cutter) が
+        # 「シーンと重なっている部分だけ」効かせるため、ここで広げる必要は無い。
+        # ai.plan.cover_protect = true で従来の挙動へ戻せる。
+        if protect and limits["cover_protect"]:
             start, end, widened = _cover_protect(start, end, protect, duration)
             if widened:
                 report.add("V16", where, schema.ACTION_WRAP,
                            "{0:.1f}-{1:.1f}".format(start, end))
+        elif protect:
+            # 広げないが「保護区間を跨いだ」ことは残す (V16' / どれだけ使われたか)。
+            kept_sec, total_sec = _protect_overlap(start, end, protect)
+            if kept_sec > 0.0 and total_sec - kept_sec > _OVERLAP_TOLERANCE_SEC:
+                report.add("V16", where, schema.ACTION_DEFAULT,
+                           "partial-keep {0:.1f}/{1:.1f}s".format(kept_sec, total_sec))
 
         # V6 start < end
         if end <= start:
@@ -248,6 +274,231 @@ def _cover_protect(start, end, protect, duration):
     return new_start, new_end, widened
 
 
+# シーンと保護区間の重なり (使う秒数, 掛かった保護区間の合計秒) を返す。
+# V16 を行わないときの記録用 (docs/error/20261204/resolve.md R1 / V16')。
+def _protect_overlap(start, end, protect):
+    used = 0.0
+    total = 0.0
+    for p_start, p_end in protect:
+        if p_end <= start or p_start >= end:
+            continue
+        used += max(min(end, p_end) - max(start, p_start), 0.0)
+        total += max(p_end - p_start, 0.0)
+
+    return used, total
+
+
+# V17 同じ区間になったシーンを畳む (docs/error/20261204/resolve.md R2)。
+#
+# **意図的な使い回しは壊さない。** prompts.PLAN は「同じシーンを 2 回使ってよい
+# (冒頭で山を見せ、後で全部見せる)」と認めているため、畳むのは次の 2 つだけ。
+#   A  並びが隣どうしで、区間が同一 (±eps) または包含   → 広い方を残す
+#   B  離れていて、区間が同一かつ尺が min_sec 以上      → 先に出る方を残す
+# 隣どうしで overlap_ratio 以上重なるときは、後ろの start を前の end へ寄せる。
+#
+# 戻り値: (残したシーン, {落とした id: 残した id})
+def _dedupe_scenes(scenes, limits, report):
+    if not limits["dedupe"]:
+        return list(scenes), {}
+    eps = limits["dedupe_eps_sec"]
+    min_sec = limits["dedupe_min_sec"]
+    ratio = limits["dedupe_overlap_ratio"]
+    kept = []
+    remap = {}
+    for scene in scenes:
+        target = _dedupe_target(kept, scene, eps, min_sec)
+        if target is not None:
+            keep, drop = _wider(target, scene)
+            if keep is scene:
+                # 後から来た方が広い: 入れ替えて前のものを落とす
+                kept[kept.index(target)] = scene
+            remap[drop["id"]] = keep["id"]
+            report.add("V17", "scenes[{0}]".format(scene.get("order", len(kept))),
+                       schema.ACTION_DROP,
+                       "same-range {0:.1f}-{1:.1f} -> {2}".format(
+                           drop["source_start"], drop["source_end"], keep["id"]))
+            continue
+        # 隣どうしの部分的な重なりは、後ろの頭を前の終わりへ寄せる
+        if kept and ratio > 0:
+            previous = kept[-1]
+            over = (min(previous["source_end"], scene["source_end"])
+                    - max(previous["source_start"], scene["source_start"]))
+            length = scene["source_end"] - scene["source_start"]
+            if over > 0 and length > 0 and over / length >= ratio:
+                moved = previous["source_end"]
+                if scene["source_end"] - moved < limits["min_clip_sec"]:
+                    remap[scene["id"]] = previous["id"]
+                    report.add("V17", "scenes[{0}]".format(scene.get("order", 0)),
+                               schema.ACTION_DROP,
+                               "overlap {0:.0f}% -> {1}".format(
+                                   over / length * 100.0, previous["id"]))
+                    continue
+                report.add("V17", "scenes[{0}]".format(scene.get("order", 0)),
+                           schema.ACTION_SHIFT,
+                           "overlap {0:.1f} -> {1:.1f}".format(
+                               scene["source_start"], moved))
+                scene["source_start"] = round(moved, 3)
+        kept.append(scene)
+
+    return kept, remap
+
+
+# 畳む相手を探す。無ければ None。
+def _dedupe_target(kept, scene, eps, min_sec):
+    if not kept:
+        return None
+    start, end = scene["source_start"], scene["source_end"]
+    for position, other in enumerate(kept):
+        same = (abs(other["source_start"] - start) <= eps
+                and abs(other["source_end"] - end) <= eps)
+        inside = (other["source_start"] - eps <= start
+                  and end <= other["source_end"] + eps)
+        covers = (start - eps <= other["source_start"]
+                  and other["source_end"] <= end + eps)
+        neighbour = position == len(kept) - 1
+        if neighbour and (same or inside or covers):
+            return other
+        if same and min(end - start,
+                        other["source_end"] - other["source_start"]) >= min_sec:
+            return other
+
+    return None
+
+
+# 2 つのうち広い方 (同じなら先に来た方) を残す
+def _wider(first, second):
+    if (second["source_end"] - second["source_start"]
+            > first["source_end"] - first["source_start"]):
+        return second, first
+
+    return first, second
+
+
+# 落としたシーンへ向いていたテロップ・効果音を、残したシーンへ付け替える。
+# 付け替えないと _check_subtitles / _check_sounds が「属するシーンが落ちた」として
+# 捨ててしまう (docs/error/20261204/resolve.md R2 §3.3)。
+#
+# 記録は**まとめて 1 行**にする。テロップは 1 本のシーンに 100 件以上付くため、
+# 1 件ずつ残すとログとレビューの読み物が埋まる。
+def _remap_scene_ids(items, remap, report, label):
+    moved = 0
+    for item in items or []:
+        current = item.get("scene_id")
+        seen = set()
+        while current in remap and current not in seen:
+            seen.add(current)
+            current = remap[current]
+        if current != item.get("scene_id"):
+            item["scene_id"] = current
+            moved += 1
+    if moved:
+        report.add("V17", label, schema.ACTION_SHIFT,
+                   "re-point {0} 件".format(moved))
+
+    return moved
+
+
+# 付け替えで重なった「同じシーン・同じ時刻・同じ本文」のテロップを 1 本へ畳む。
+# 記録はまとめて 1 行 (件数が多くなるため / _remap_scene_ids と同じ理由)。
+def _dedupe_subtitles(subtitles, report):
+    kept = []
+    seen = set()
+    dropped = 0
+    for item in subtitles or []:
+        key = (item.get("scene_id"), round(float(item.get("source_start", 0.0)), 2),
+               round(float(item.get("source_end", 0.0)), 2),
+               str(item.get("text", "")), str(item.get("track_role", "")))
+        if key in seen:
+            dropped += 1
+            continue
+        seen.add(key)
+        kept.append(item)
+    if dropped:
+        report.add("V17", "subtitles", schema.ACTION_DROP,
+                   "duplicate text {0} 件".format(dropped))
+
+    return kept
+
+
+# ver17 落ちた / 縮められた「必ず残す区間」を差し戻す (resolve1 §7.2 / §7.3)。
+#
+# 構成 (AI) が守らなかったときの最後の歯止めである。**優先①は守られたかを
+# 確かめられなければ意味が無い**ため、ここで直して PlanReport へ残す。
+# 差し戻したシーンには fixed の印を付け、V10 (尺と本数の上限) で削らせない。
+def _restore_fixed(scenes, fixed, duration, limits, report):
+    ranges = _fixed_pairs(fixed)
+    if not ranges:
+        return scenes
+    out = list(scenes)
+    for start, end in ranges:
+        if duration > 0:
+            start, end = max(start, 0.0), min(end, duration)
+        if end - start <= limits["min_clip_sec"]:
+            continue
+        covering = [scene for scene in out
+                    if scene["source_end"] > start and scene["source_start"] < end]
+        exact = [scene for scene in covering
+                 if scene["source_start"] <= start + 0.05
+                 and scene["source_end"] >= end - 0.05]
+        if exact:
+            for scene in exact:
+                scene["fixed"] = True
+            continue
+        if covering:
+            # 一部だけ使われている: 覆う側へ広げる (「フルで残す」が指示である)
+            scene = max(covering, key=lambda item: (item["source_end"]
+                                                    - item["source_start"]))
+            scene["source_start"] = round(min(scene["source_start"], start), 3)
+            scene["source_end"] = round(max(scene["source_end"], end), 3)
+            scene["fixed"] = True
+            report.add("V18", "scenes[{0}]".format(out.index(scene)),
+                       schema.ACTION_WRAP,
+                       "fixed {0:.1f}-{1:.1f}".format(start, end))
+            continue
+        # まるごと落ちている: 挿し直す (**critical** / §7.3)
+        out.append({"id": _fixed_id(out), "role": schema.DEFAULT_SCENE_ROLE,
+                    "source_start": round(start, 3), "source_end": round(end, 3),
+                    "order": len(out) + 1, "fixed": True})
+        report.add("V18", "scenes", schema.ACTION_DEFAULT,
+                   "fixed restored {0:.1f}-{1:.1f}".format(start, end))
+    out.sort(key=lambda scene: scene["source_start"])
+
+    return out
+
+
+# 必ず残す区間を (start, end) の対へ直す。重なりは畳む。
+def _fixed_pairs(fixed):
+    pairs = []
+    for item in fixed or []:
+        if isinstance(item, dict):
+            start = float(item.get("start", 0.0) or 0.0)
+            end = float(item.get("end", 0.0) or 0.0)
+        else:
+            start, end = float(item[0]), float(item[1])
+        if end > start:
+            pairs.append((start, end))
+    pairs.sort()
+    merged = []
+    for start, end in pairs:
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+            continue
+        merged.append((start, end))
+
+    return merged
+
+
+# 挿し直すシーンの id (既存とぶつからない名前にする)
+def _fixed_id(scenes):
+    used = {str(scene.get("id", "")) for scene in scenes}
+    for number in range(1, len(scenes) + 2):
+        name = "fixed{0}".format(number)
+        if name not in used:
+            return name
+
+    return "fixed"
+
+
 # V10 合計尺と本数を上限へ収める。後ろの body から削り、山と入りは残す。
 def _fit_duration(scenes, limits, report):
     kept = list(scenes)
@@ -271,8 +522,10 @@ def _fit_duration(scenes, limits, report):
         kept.pop(index)
 
     over = _total_sec(kept) - max_sec
-    if over > 0 and kept:
+    if over > 0 and kept and not kept[-1].get("fixed"):
         # 落とせる役割が無くなっても超えるときは最後のシーンの終わりを詰める。
+        # **利用者が名指しした区間は詰めない** (ver17 resolve1 §7.3)。
+        # 収まらないときは尺を超えたまま進み、§8 の確認で利用者が決める。
         last = kept[-1]
         allowed = max(last["source_end"] - over, last["source_start"]
                       + limits["min_clip_sec"])
@@ -287,6 +540,9 @@ def _fit_duration(scenes, limits, report):
 # 後ろから探して、落としてよい役割のシーンの位置を返す。
 def _droppable_index(scenes):
     for index in range(len(scenes) - 1, -1, -1):
+        # 利用者が名指しした区間は落とさない (優先① / ver17 resolve1 §7.3)
+        if scenes[index].get("fixed"):
+            continue
         if scenes[index]["role"] not in _KEEP_ROLES:
             return index
 
@@ -437,8 +693,12 @@ def _limits(settings, cfg, plan, target, kept_ratio=1.0):
     subtitle = values.get("subtitle", {}) if isinstance(values.get("subtitle"), dict) else {}
 
     chosen = target if target in schema.TARGETS else _plan_target(plan)
-    plan_cfg = cfg.get("plan", {}).get(chosen, {})
+    plan_all = cfg.get("plan", {}) if isinstance(cfg.get("plan"), dict) else {}
+    plan_cfg = plan_all.get(chosen, {})
     sounds_cfg = cfg.get("sounds", {})
+    # シーンの畳み込みと V16 の切り替え (docs/error/20261204/resolve.md R1 / R2)
+    dedupe_cfg = plan_all.get("dedupe", {})
+    dedupe_cfg = dedupe_cfg if isinstance(dedupe_cfg, dict) else {}
 
     return {
         "min_clip_sec": _positive(timeline.get("min_clip_sec"), _DEFAULT_MIN_CLIP_SEC),
@@ -456,6 +716,13 @@ def _limits(settings, cfg, plan, target, kept_ratio=1.0):
         "max_scenes": int(_number(plan_cfg.get("max_scenes"), 0.0)),
         # SE が無効なら登録済みでも適用しない (§16)。
         "presets": sounds_cfg.get("presets", {}) if sounds_cfg.get("enabled") else {},
+        # V16 (保護区間を覆う) を行うか。既定 false = 行わない
+        "cover_protect": bool(plan_all.get("cover_protect", False)),
+        # V17 シーンの畳み込み
+        "dedupe": bool(dedupe_cfg.get("enabled", True)),
+        "dedupe_min_sec": _number(dedupe_cfg.get("min_sec"), 120.0),
+        "dedupe_eps_sec": _number(dedupe_cfg.get("eps_sec"), 0.05),
+        "dedupe_overlap_ratio": _number(dedupe_cfg.get("overlap_ratio"), 0.5),
     }
 
 

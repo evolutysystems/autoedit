@@ -245,14 +245,14 @@
             "autosave_suffix": ".autosave.json",
             "recent_limit": 10,
             "recent": [
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2948678747.ai_youtube_shorts.timeline_vertical.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2948678747.ai_tiktok.timeline_vertical.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_youtube_shorts.timeline_vertical.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_tiktok.timeline_vertical.timeline.json"
             ],
             "archive_suffix": ".archive",
             "recent_archive": [
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_youtube_long.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_youtube_shorts.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_tiktok.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2948678747.ai_youtube_long.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056.ai_youtube_long.timeline.json"
             ],
             "keep_audio": true,
@@ -341,12 +341,12 @@
             "archive_graph_dock_redock_when_hidden": true,
             "remember_window_geometry": true,
             "window_geometry": {
-                "archive": "AdnQywADAAAAAAE2AAAAfgAABjUAAAPQAAABNgAAAJ0AAAY1AAAD0AAAAAAAAAAAB4AAAAE2AAAAnQAABjUAAAPQ",
+                "archive": "AdnQywADAAAAAAC9AAAAAAAAB34AAAR+AAAAvQAAAB8AAAd+AAAEfgAAAAAAAAAAB4AAAAC9AAAAHwAAB34AAAR+",
                 "clip": "AdnQywADAAAAAAWkAAAAuAAACqMAAAUeAAAFpAAAANcAAAqjAAAFHgAAAAAAAAAADXAAAAWkAAAA1wAACqMAAAUe"
             },
             "splitter_state": {
                 "archive": {
-                    "main": "AAAA/wAAAAEAAAACAAABrgAAAjQB/////wEAAAACAA==",
+                    "main": "AAAA/wAAAAEAAAACAAACLQAAAV4B/////wEAAAACAA==",
                     "upper": "AAAA/wAAAAEAAAACAAADBgAAAwUB/////wEAAAABAA=="
                 },
                 "clip": {
@@ -355,7 +355,7 @@
                 }
             },
             "window_min_visible_px": 120,
-            "archive_dock_state": "AAAA/wAAAAD9AAAAAQAAAAIAAATqAAAA3PwBAAAAAfsAAAAiAGEAcgBjAGgAaQB2AGUAUwBjAG8AcgBlAEcAcgBhAHAAaAEAAAAAAAAE6gAAAG8A////AAAE6gAAAhoAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
+            "archive_dock_state": "AAAA/wAAAAD9AAAAAQAAAAIAAAasAAAA3PwBAAAAAfsAAAAiAGEAcgBjAGgAaQB2AGUAUwBjAG8AcgBlAEcAcgBhAHAAaAEAAAAAAAAGrAAAAG8A////AAAGrAAAA0YAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
             "subtitle_color_swatch_width_px": 28,
             "subtitle_align_button_width_px": 56
         },
@@ -657,70 +657,13 @@
                 },
                 "normalize_weights": true
             },
-            "feature_mode": "single_pass"
+            "feature_mode": "single_pass",
+            "target_mode": "remaining"
         },
         "markers": {
             "enabled": true,
             "before_sec": 120,
             "after_sec": 120
-        },
-        "output": {
-            "clip_prefix": "archive"
-        },
-        "section_add": {
-            "enabled": true,
-            "default_length_sec": 180,
-            "min_length_sec": 1.0,
-            "merge_on_overlap": true,
-            "occupied_by": "used",
-            "used_gap_merge_sec": 10.0,
-            "max_ranges": 20,
-            "refetch": {
-                "enabled": true,
-                "pad_sec": 3.0,
-                "min_free_mb_per_min": 60,
-                "allow_quality_fallback": false,
-                "segment_join": "auto"
-            }
-        },
-        "estimate": {
-            "sec_per_content_sec": 1.06,
-            "fixed_sec": 60,
-            "sec_per_clip": 8
-        },
-        "clip_pipeline": {
-            "silence_cut": true,
-            "subtitle_review": true,
-            "volume_dialog": false,
-            "cut_db_scope": "vod",
-            "loudness_scope": "vod"
-        },
-        "combine": {
-            "enabled": true,
-            "opening_ending": true,
-            "keep_individual": false,
-            "combined_suffix": "combined",
-            "reencode": false
-        },
-        "intro_card": {
-            "enabled": true,
-            "buffer_sec": 3.0,
-            "blur_sigma": 18.0,
-            "margin_top_px": 300,
-            "margin_bottom_px": 300,
-            "box_color": "black",
-            "box_opacity": 1.0,
-            "title_font_family": "Arial Black",
-            "title_font_size": 112,
-            "title_color": "#FFFFFF",
-            "tag_font_family": "",
-            "tag_font_size": 60,
-            "tag_color": "#FFFFFF",
-            "tag_bg_opacity": 0.8,
-            "tag_margin_l": 40,
-            "tag_margin_v": 20,
-            "mute_intro": false,
-            "match_body_level": true
         },
         "category": {
             "enabled": true,
@@ -959,7 +902,68 @@
                 "guide": {}
             },
             "drop_kinds": [],
-            "only_kinds": []
+            "only_kinds": [],
+            "warn_ratio": 0.25,
+            "warn_sec": 300,
+            "exclude_fixed": true
+        },
+        "output": {
+            "clip_prefix": "archive"
+        },
+        "section_add": {
+            "enabled": true,
+            "default_length_sec": 180,
+            "min_length_sec": 1.0,
+            "merge_on_overlap": true,
+            "occupied_by": "used",
+            "used_gap_merge_sec": 10.0,
+            "max_ranges": 20,
+            "refetch": {
+                "enabled": true,
+                "pad_sec": 3.0,
+                "min_free_mb_per_min": 60,
+                "allow_quality_fallback": false,
+                "segment_join": "auto"
+            }
+        },
+        "estimate": {
+            "sec_per_content_sec": 1.06,
+            "fixed_sec": 60,
+            "sec_per_clip": 8
+        },
+        "clip_pipeline": {
+            "silence_cut": true,
+            "subtitle_review": true,
+            "volume_dialog": false,
+            "cut_db_scope": "vod",
+            "loudness_scope": "vod"
+        },
+        "combine": {
+            "enabled": true,
+            "opening_ending": true,
+            "keep_individual": false,
+            "combined_suffix": "combined",
+            "reencode": false
+        },
+        "intro_card": {
+            "enabled": true,
+            "buffer_sec": 3.0,
+            "blur_sigma": 18.0,
+            "margin_top_px": 300,
+            "margin_bottom_px": 300,
+            "box_color": "black",
+            "box_opacity": 1.0,
+            "title_font_family": "Arial Black",
+            "title_font_size": 112,
+            "title_color": "#FFFFFF",
+            "tag_font_family": "",
+            "tag_font_size": 60,
+            "tag_color": "#FFFFFF",
+            "tag_bg_opacity": 0.8,
+            "tag_margin_l": 40,
+            "tag_margin_v": 20,
+            "mute_intro": false,
+            "match_body_level": true
         }
     },
     "comment_match": {
@@ -1112,7 +1116,7 @@
             "poll_min_ms": 1000
         },
         "consent": {
-            "accepted_version": 2
+            "accepted_version": 3
         },
         "privacy": {
             "include_comment_user": false,
@@ -1190,7 +1194,14 @@
                 "max_chars_per_sec": 20
             },
             "variants": 1,
-            "allow_reuse_scene": true
+            "allow_reuse_scene": true,
+            "cover_protect": false,
+            "dedupe": {
+                "enabled": true,
+                "min_sec": 120,
+                "eps_sec": 0.05,
+                "overlap_ratio": 0.5
+            }
         },
         "sounds": {
             "enabled": true,
@@ -1252,6 +1263,59 @@
                     "shareability": 0.1,
                     "drop_risk": -0.25
                 }
+            },
+            "map": {
+                "enabled": true,
+                "max_segments": 40,
+                "min_segment_sec": 60
+            }
+        },
+        "request": {
+            "enabled": true,
+            "max_chars": 400,
+            "max_rules": 5,
+            "max_rejects": 3,
+            "max_reason_chars": 60,
+            "allow_settings": true,
+            "allow_persist": true,
+            "persist_default": false,
+            "allow_keep_override": true,
+            "on_error": "ignore",
+            "spans": {
+                "enabled": true,
+                "max_spans": 8,
+                "ask_ai": true,
+                "confirm": true,
+                "on_not_found": "ask",
+                "max_fixed_ratio": 0.8,
+                "apply_to": [
+                    "youtube_long"
+                ],
+                "protect_silence_cut": true,
+                "aliases": {
+                    "予選": [
+                        "qualifying",
+                        "qualify",
+                        "q1",
+                        "q2",
+                        "q3"
+                    ],
+                    "決勝": [
+                        "race",
+                        "final",
+                        "feature race"
+                    ],
+                    "スプリント": [
+                        "sprint"
+                    ],
+                    "フリー走行": [
+                        "practice",
+                        "free practice",
+                        "fp1",
+                        "fp2",
+                        "fp3"
+                    ]
+                }
             }
         },
         "event_scan": {
@@ -1308,18 +1372,6 @@
         },
         "debug": {
             "dump_payloads": false
-        },
-        "request": {
-            "enabled": true,
-            "max_chars": 400,
-            "max_rules": 5,
-            "max_rejects": 3,
-            "max_reason_chars": 60,
-            "allow_settings": true,
-            "allow_persist": true,
-            "persist_default": false,
-            "allow_keep_override": true,
-            "on_error": "ignore"
         }
     },
     "ui": {

@@ -260,24 +260,45 @@ def ask_user_request(parent, settings, provider, context=None, threaded=True):
     directive = dialog.result_directive()
     if directive is None:
         return None, False
-    if directive.settings:
+    # 形 C (設定変更) と 形 B (必ず残す区間の規則) は許可を取ってから当てる。
+    # 形 B も並べるのは「必ず残す区間を作らない」が設定変更と同じ重さを持つため
+    # (ver17 resolve1 §5.2)。
+    if directive.settings or directive.keep:
         _ask_settings(parent, settings, directive, cfg)
 
     return directive, False
 
 
-# 設定変更の許可を取る。断られたら形 C を捨てる (実行は続く)
+# 必ず残す区間の規則 (形 B) を 1 行の説明へ直す (ver17 resolve1 §5.2)
+def _keep_text(keep):
+    action = str((keep or {}).get("action", "") or "")
+    kinds = "・".join(str(kind) for kind in (keep or {}).get("kinds") or [])
+    if action == "off":
+        return tr("必ず残す区間を作らない")
+    if action == "drop_kinds":
+        return tr("{kinds} は必ず残す区間にしない", kinds=kinds)
+    if action == "only_kinds":
+        return tr("{kinds} だけを必ず残す区間にする", kinds=kinds)
+
+    return ""
+
+
+# 設定変更の許可を取る。断られたら形 C と形 B を捨てる (実行は続く)
 def _ask_settings(parent, settings, directive, cfg):
     dialog = AiRequestSettingsDialog(
         directive.settings,
         allow_persist=bool(cfg.get("allow_persist", True)),
         persist_default=bool(cfg.get("persist_default", False)),
-        parent=parent)
+        parent=parent,
+        keep_text=_keep_text(directive.keep))
     if dialog.exec() != QDialog.Accepted:
         directive.settings_declined = True
+        if directive.keep:
+            directive.keep = None
+            _logger.info("必ず残す区間の規則の変更は断られました (従来の規則で続けます)")
         _logger.info("設定の変更は断られました (この実行では変えません)")
 
         return
     directive.persist = dialog.persist()
-    _logger.info("設定の変更が許可されました: %d 件 / 恒久 %s",
-                 len(directive.settings), directive.persist)
+    _logger.info("設定の変更が許可されました: %d 件 / 保護の上書き %s / 恒久 %s",
+                 len(directive.settings), bool(directive.keep), directive.persist)

@@ -150,22 +150,36 @@ class ShippedDefaultTest(unittest.TestCase):
 class RunScanTest(unittest.TestCase):
     """スイープが失敗しても採点は止めない (§9)"""
 
+    # 戻り値は (山, 素材の地図) の対 (ver17 resolve1 §3)
     def test_none_means_no_scan(self):
         self.assertEqual(
-            archive_pipeline._run_scan(None, "v.mp4", {}, [], [], 100.0), [])
+            archive_pipeline._run_scan(None, "v.mp4", {}, [], [], 100.0), ([], []))
 
     def test_failure_is_swallowed(self):
         def boom(*args):
             raise RuntimeError("AI が落ちた")
 
         self.assertEqual(
-            archive_pipeline._run_scan(boom, "v.mp4", {}, [], [], 100.0), [])
+            archive_pipeline._run_scan(boom, "v.mp4", {}, [], [], 100.0), ([], []))
 
+    # 山だけを返す従来の関数も受ける (地図は空)
     def test_result_is_passed_through(self):
         moments = [_moment(0.0, 10.0, 50.0)]
         self.assertEqual(
             archive_pipeline._run_scan(lambda *a: moments, "v.mp4", {}, [], [], 100.0),
-            moments)
+            (moments, []))
+
+    # 地図を同梱して返す関数 (ai_runner._scan_runner) も受ける
+    def test_map_comes_with_the_moments(self):
+        moments = [_moment(0.0, 10.0, 50.0)]
+        pieces = [{"start": 0.0, "end": 600.0, "label": "予選", "kind": "match"}]
+
+        found, segments = archive_pipeline._run_scan(
+            lambda *a: {"moments": moments, "segments": pieces},
+            "v.mp4", {}, [], [], 100.0)
+
+        self.assertEqual(found, moments)
+        self.assertEqual(segments, pieces)
 
     # 渡される引数の形 (pipeline → ai/ の向きを作らないための契約)
     def test_call_signature(self):

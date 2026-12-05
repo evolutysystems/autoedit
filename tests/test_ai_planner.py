@@ -14,6 +14,7 @@ import unittest
 
 from src.ai import context_builder as cb
 from src.ai import plan_schema as ps
+from src.ai import plan_validator
 from src.ai import planner
 from src.ai import scene_finder as sf
 from src.ai.provider import AiCompletion, AiProvider
@@ -82,7 +83,7 @@ class _Provider(AiProvider):
 
     def complete_json(self, request):
         self.calls.append(request)
-        kind = "plan" if request.cache_prefix_id == "plan-v1" else "edit"
+        kind = "plan" if request.cache_prefix_id == "plan-v2" else "edit"
         if kind in self._error_on:
             raise AiOfflineError("接続できません")
         result = self._video_plan if kind == "plan" else self._edit_plan
@@ -106,7 +107,7 @@ class BuildTest(unittest.TestCase):
 
         # EditPlan の前置きはテロップの扱い (subtitle_mode) で変わるため、
         # キャッシュの前方一致の鍵にもモードが入る (既定は key)。
-        self.assertEqual(["plan-v1", "edit_plan-v1-key"],
+        self.assertEqual(["plan-v2", "edit_plan-v1-key"],
                          [call.cache_prefix_id for call in provider.calls])
         self.assertEqual("plan", provider.calls[0].role)
         self.assertEqual(2, len(plan["scenes"]))
@@ -331,6 +332,98 @@ class UseOfTargetTest(unittest.TestCase):
         self.assertEqual(sf.USE_SHORTS, planner.use_of("youtube_shorts"))
         self.assertEqual(sf.USE_SHORTS, planner.use_of("tiktok"))
         self.assertEqual(sf.USE_LONG, planner.use_of("unknown"))
+
+
+# 利用者の指示で必ず残す区間 (ver17 resolve1 §6.3 / §7.2)
+#
+# 重点:
+#   ・fixed は**シーンを跨がない形**で構成へ渡す (scene_ref + must_use_full)
+#   ・構成が落としたら差し戻す / 縮めたら元の幅へ戻す
+#   ・apply_to に無い出力先 (縦など) へは効かせない (§8.4)
+#   ・AI 無しの縮退でも fixed から先に枠を取る
+class FixedSectionsTest(unittest.TestCase):
+
+    def _bundle_with_fixed(self, spans):
+        bundle = cb.build({"duration": 3600.0, "curve": [], "clips": [],
+                           "fixed": spans}, {},
+                          source={"video_id": "123", "title": "配信"})
+
+        return bundle
+
+    def test_payload_is_cut_to_the_scene(self):
+        bundle = self._bundle_with_fixed([{"start": 90.0, "end": 540.0,
+                                           "label": "予選"}])
+
+        out = planner.fixed_sections(bundle, _scenes(), "youtube_long")
+
+        # 100-130 のシーン 1 と最もよく重なるのは 500-540 のシーン 2 (40s)
+        self.assertEqual(1, len(out))
+        self.assertEqual(2, out[0]["scene_ref"])
+        self.assertEqual((500.0, 540.0), (out[0]["start"], out[0]["end"]))
+        self.assertTrue(out[0]["must_use_full"])
+
+    # 重なるシーンが無ければ渡さない (構成が使えないため)
+    def test_without_a_scene_it_is_skipped(self):
+        bundle = self._bundle_with_fixed([{"start": 2000.0, "end": 2100.0}])
+
+        self.assertEqual([], planner.fixed_sections(bundle, _scenes(),
+                                                    "youtube_long"))
+
+    # apply_to に無い出力先へは効かせない (縦は参考)
+    def test_apply_to_limits_the_target(self):
+        bundle = self._bundle_with_fixed([{"start": 500.0, "end": 540.0}])
+        settings = {"ai": {"request": {"spans": {"apply_to": ["youtube_long"]}}}}
+
+        self.assertEqual([], planner.fixed_sections(
+            bundle, _scenes(), "youtube_shorts", settings=settings))
+        self.assertEqual(1, len(planner.fixed_sections(
+            bundle, _scenes(), "youtube_long", settings=settings)))
+
+    # 落とされたら差し戻す
+    def test_dropped_section_is_restored(self):
+        fixed = [{"scene_ref": 2, "start": 500.0, "end": 540.0, "label": "予選"}]
+        report = plan_validator.PlanReport()
+
+        out, restored = planner.restore_fixed([], fixed, _scenes(), report)
+
+        self.assertEqual(1, restored)
+        self.assertEqual((500.0, 540.0), (out[0]["start"], out[0]["end"]))
+        self.assertTrue(out[0]["fixed"])
+        self.assertTrue(any(note["where"] == "fixed_restored"
+                            for note in report.notes))
+
+    # 縮められたら元の幅へ戻す (指示は「フルで残す」)
+    def test_trimmed_section_is_widened(self):
+        fixed = [{"scene_ref": 2, "start": 500.0, "end": 540.0}]
+        sections = [{"role": "body", "scene_ref": 2, "start": 520.0, "end": 530.0}]
+
+        out, restored = planner.restore_fixed(sections, fixed, _scenes())
+
+        self.assertEqual(1, restored)
+        self.assertEqual((500.0, 540.0), (out[0]["start"], out[0]["end"]))
+
+    # 指示どおりなら触らない (差し戻し 0 件)
+    def test_matching_section_is_left_alone(self):
+        fixed = [{"scene_ref": 2, "start": 500.0, "end": 540.0}]
+        sections = [{"role": "body", "scene_ref": 2, "start": 500.0, "end": 540.0}]
+
+        out, restored = planner.restore_fixed(sections, fixed, _scenes())
+
+        self.assertEqual(0, restored)
+        self.assertTrue(out[0]["fixed"])
+
+    # AI 無しの縮退でも fixed から枠を取る
+    def test_fallback_reserves_fixed_first(self):
+        fixed = [{"scene_ref": 3, "start": 900.0, "end": 930.0}]
+
+        plan = planner.fallback_video_plan(
+            _scenes(), {}, "youtube_long",
+            limits={"min_sec": 30, "max_sec": 60, "max_scenes": 1,
+                    "max_section_sec": 120, "fixed_sec": 0.0},
+            fixed=fixed)
+
+        refs = [section["scene_ref"] for section in plan["sections"]]
+        self.assertIn(3, refs)
 
 
 if __name__ == "__main__":

@@ -26,7 +26,9 @@ from .provider import AiImage, AiRequest
 _logger = get_logger(__name__)
 
 # 前置きを使い回す意思表示 (resolve1.md §6.4)。同じ役・同じ版の前置きはキャッシュへ乗る。
-_CACHE_PREFIX = "scene_scan-v1"
+# **前置きを書き換えたら番号を上げる** (前方一致が変わるため)。
+# v2 = 場面の区切り (素材の地図 / segments) も返させるようにした (ver17 §3.2)
+_CACHE_PREFIX = "scene_scan-v2"
 
 # コメントを送るときの 1 件あたりの上限 (長文の荒らしで予算を食わないため)
 _MAX_COMMENT_CHARS = 120
@@ -76,7 +78,8 @@ class Moment:
 # 失敗しても例外を上げない。空の一覧を返し、呼び出し側は機械採点で続ける (§9)。
 def scan(input_path, settings, provider, cells=None, comments=None,
          duration_sec=0.0, use="long", workdir="", frames=None,
-         progress_cb=None, cancel_cb=None, report=None, start_sec=0.0):
+         progress_cb=None, cancel_cb=None, report=None, start_sec=0.0,
+         segments_out=None):
     cfg = ai_config.ai_config(settings)
     scan_cfg = cfg["scan"]
     if not scan_cfg.get("enabled", True) or provider is None:
@@ -109,22 +112,58 @@ def scan(input_path, settings, provider, cells=None, comments=None,
         max_reason_chars=int(cfg["scene_eval"]["max_reason_chars"]))
     weights = _weights(scan_cfg, use)
 
+    map_cfg = scan_cfg.get("map") if isinstance(scan_cfg.get("map"), dict) else {}
     moments = []
+    segments = []
     for position, (start, end) in enumerate(chunks):
         if cancel_cb is not None and cancel_cb():
             break
         if progress_cb is not None:
             progress_cb(position / max(len(chunks), 1), position + 1, len(chunks))
-        found = _scan_chunk(provider, system, schema, settings, scan_cfg, cfg,
-                            start, end, picked, cells, comments, weights,
-                            position, report, wire_role, model_key, image_limit)
+        found, pieces = _scan_chunk(provider, system, schema, settings, scan_cfg, cfg,
+                                    start, end, picked, cells, comments, weights,
+                                    position, report, wire_role, model_key,
+                                    image_limit, map_cfg)
         moments.extend(found)
+        segments.extend(pieces)
 
     _cleanup(picked)
     moments.sort(key=lambda m: m.start)
+    # 素材の地図 (ver17 resolve1 §3)。**呼び出し側がリストを渡したときだけ**返す
+    # (従来の呼び出しは戻り値も副作用も変わらない)。
+    if segments_out is not None:
+        segments_out.extend(join_segments(segments,
+                                          int(map_cfg.get("max_segments") or 40)))
+        _logger.info("素材の地図: %d 区間", len(segments_out))
     _logger.info("採点スイープ完了: 山 %d 件", len(moments))
 
     return moments
+
+
+# チャンクの境目で切れた区間を繋ぐ (ver17 resolve1 §3.2)。
+#
+# 同じ見出しが隣り合っていたら 1 本にする。10 分ごとに送っているため、
+# 40 分のセッションは 4 つに割れて返ってくる。
+def join_segments(segments, max_segments=40):
+    ordered = sorted(segments or [], key=lambda item: float(item["start"]))
+    out = []
+    for item in ordered:
+        if out:
+            last = out[-1]
+            same = (str(last.get("label", "")) == str(item.get("label", ""))
+                    and str(last.get("kind", "")) == str(item.get("kind", "")))
+            if same and float(item["start"]) - float(last["end"]) <= 1.0:
+                last["end"] = max(float(last["end"]), float(item["end"]))
+                continue
+        out.append(dict(item))
+    limit = max(int(max_segments or 0), 0)
+    if limit and len(out) > limit:
+        # 長い区間を優先して残す (名指しされるのは長いセッションである)
+        out = sorted(sorted(out, key=lambda i: float(i["end"]) - float(i["start"]),
+                            reverse=True)[:limit],
+                     key=lambda i: float(i["start"]))
+
+    return out
 
 
 # 線の上で使う役と、モデル・effort を引く鍵を決める。
@@ -216,13 +255,13 @@ def plan_chunks(duration_sec, scan_cfg, start_sec=0.0):
 # チャンク 1 つを評価する。失敗してもそのチャンクを捨てるだけ (§9)。
 def _scan_chunk(provider, system, schema, settings, scan_cfg, cfg,
                 start, end, picked, cells, comments, weights, position, report,
-                wire_role=None, model_key=None, image_limit=0):
+                wire_role=None, model_key=None, image_limit=0, map_cfg=None):
     where = "chunk[{0}]".format(position)
     images, shown = _images_for(picked, start, end, scan_cfg, image_limit)
     if not images:
         _note(report, "S0", where, plan_schema.ACTION_DROP, "no frame")
 
-        return []
+        return [], []
 
     payload = {
         "range": {"start": round(float(start), 1), "end": round(float(end), 1)},
@@ -249,19 +288,33 @@ def _scan_chunk(provider, system, schema, settings, scan_cfg, cfg,
               getattr(e, "code", None) or type(e).__name__)
         _logger.warning("採点スイープの区間 %d を飛ばします: %s", position, e)
 
-        return []
+        return [], []
     for item in notes or []:
         _note(report, item.get("check"), item.get("where"),
               item.get("action"), item.get("detail"))
+
+    # 場面の区切り (素材の地図 / ver17 resolve1 §3.3)。同じ応答から読む。
+    # 失敗しても採点は続ける (地図が空になるだけ / §3.5)。
+    segments = []
+    map_cfg = map_cfg if isinstance(map_cfg, dict) else {}
+    if map_cfg.get("enabled", True):
+        segments, map_notes = plan_schema.normalize_segments(
+            completion.result, start, end,
+            max_segments=int(map_cfg.get("max_segments") or 40),
+            min_sec=float(map_cfg.get("min_segment_sec") or 0.0),
+            max_label_chars=int(scan_cfg.get("max_title_chars") or 30))
+        for item in map_notes or []:
+            _note(report, item.get("check"), item.get("where"),
+                  item.get("action"), item.get("detail"))
 
     moments = []
     for item in found:
         moments.append(Moment(
             scan_score=plan_schema.scan_score(item.get("scores"), weights), **item))
-    _logger.info("区間 %.0f-%.0fs: 山 %d 件 (画像 %d 枚)",
-                 start, end, len(moments), len(images))
+    _logger.info("区間 %.0f-%.0fs: 山 %d 件 / 区切り %d 件 (画像 %d 枚)",
+                 start, end, len(moments), len(segments), len(images))
 
-    return moments
+    return moments, segments
 
 
 # チャンクに入るフレームを images_per_request まで選び、送信用へ読み込む。

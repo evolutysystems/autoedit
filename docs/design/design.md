@@ -574,6 +574,8 @@ Timeline
 | `subtitle.engine` | `whisper` | `none` または未導入で認識をスキップ (全体は継続) |
 | `archive.clip_pipeline.*` | — | 切り抜きで無音カット / 字幕レビュー / 音量ダイアログを通すか |
 | `archive.combine.enabled` | `true` | クリップを 1 本へ結合するか |
+| `archive.scoring.target_mode` | `remaining` | 候補の積み上げの目標尺を**残り枠**で決める (完成尺 − 利用者が名指しした区間 / 付録 B.10)。`absolute` で ver16 までの「完成尺そのまま」へ戻る |
+| `archive.keep_rules.exclude_fixed` | `true` | 名指しされた区間の中には保護区間を作らない (もう残るため)。総量の上限 (`max_protect_ratio`) も「全長 − 名指しの区間」で数える |
 | `blur.enabled` / `blur.ui_enabled` | `true` / `false` | 機能そのものと、編集画面からの指定操作 |
 | `export.resolve.enabled` | `true` | Resolve 出力ボタンを出すか |
 | `telemetry.enabled` / `send_errors` | `true` / `false` | ログ送信の範囲 |
@@ -780,6 +782,8 @@ AutoEditError
 ③ 構成                     planner                 (ターゲットごとに EditPlan を組む)
 ④ 検証                     plan_validator          (使えない指示は素材を作る前に落とす)
 ⑤ 素材の下ごしらえ          clip_writer.prepare_one_clip   ← 経路 B と同じ関数
+    ・VOD 全体で 1 回だけ測る値 (カット閾値・ラウドネス / F7・F9) を経路 B と同じく渡す
+    ・**同じ区間の素材は作り直さない** (プリセットをまたいで複製 / error 20261204 R3)
 ⑥ Timeline 構築            archive/timeline_builder       ← 経路 B と同じ
 ⑦ 適用                     plan_applier            (CommandStack 経由 = AI の 1 手も Undo できる)
 ⑧ 保存                     project_io.save + <project>.ai-base.json (AI 版のスナップショット)
@@ -801,6 +805,12 @@ AutoEditError
   見た目の指示が落ちていた (実測 5 件のうち 3 件が落選)。
 * 適用後に `<project>.ai-base.json` を**1 回だけ**残す。
   これが無いと「人間が直したのか AI がそう作ったのか」が後から分からない。
+* **同じ区間を 2 回作らない** (`docs/error/20261204/resolve.md R3`)。
+  `run_ai` が持つ素材キャッシュを `run_plan` へ渡し、要求区間 (0.1 秒丸め) が
+  一致したらファイルを複製して使い回す。3 プリセットが同じ山を選んだとき、
+  切り出し・正規化・音量解析・**文字起こし**が 1 回で済む
+  (文字起こしは実行時間の約 8 割を占める)。参照は共有せず**コピーする** —
+  保存したプロジェクトは隣の `.media` に素材が無いと開き直せないため。
 
 ### B.3 パッケージ
 
@@ -849,6 +859,8 @@ src/pipeline/ai_runner.py     経路 D のオーケストレーション (run_ai
 |---|---|---|
 | `ai.enabled` | `false` | false で経路 D へ分岐しない (`src/ai/` を import しない) |
 | `ai.plan.subtitle_mode` | `key` | `full` で本文も AI、`none` でテロップに触らない |
+| `ai.plan.cover_protect` | `false` | true で V16 (保護区間を覆う側へシーンを広げる) が戻る。既定 false = 広げない (error 20261204 R1) |
+| `ai.plan.dedupe.enabled` | `true` | V17 同じ区間になったシーンを 1 本へ畳む。`min_sec` 120 / `eps_sec` 0.05 / `overlap_ratio` 0.5 (同 R2) |
 | `ai.scan.ai_weight` | — | 0 なら採点は従来と完全に同一 |
 | `ai.learning.enabled` | — | false で差分を記録しない |
 | `ai.event_scan.enabled` | `true` | false で映像イベント検出を行わない (B.8)。音のリアクションだけで保護区間を作る |
@@ -902,6 +914,7 @@ AI 編集の後に編集者が手で直した 1 本を実測し、工数がテ�
 | **R2'** | **R1' のカット境界でも BudouX の文節境界まで戻す。繰り越した語は次のカット頭へ寄せる (本文だけ移り、時刻は動かない)** (2026-12-03 / `docs/error/20261203b/resolve.md`)。R2 がこのカット境界を除外していたため、faster-whisper がトークンで分けた語 (例 `["眠", "たくて"]`) の頭 1〜2 文字が前のテロップの末尾に残っていた (実測: 60 境界のうち 34 箇所。「…ガシ眠くなる眠」/「たくて眠たくて…」)。語をそのまま繰り越すと 2 本目の開始がカット頭より前へ戻る (ver8 resolve6 §2-1) ため、`_clamp_word_to_cut()` でカットの中へ寄せる。繰り越した語の音は直前のカットに残るので、置いていく音の長さを `cut_carry_max_sec` で抑える。**繰り越した文字は下限・上限の判定へ数えない** (数えると後ろの区切りが 1 語ぶん前へ動き、既存のノード開始位置が変わる / 20261203b §12.2)。代わりに 2 行の上限が繰り越し分だけ緩む | `subtitle.cut_carry_max_sec = 0` |
 | **R7** (ver15) | **配信カテゴリーの取得** (`archive/twitch_source.video_meta`)。`twitch-dl info --json` の 1 応答から `title` / `game` / `chapters` を読む (**追加の通信は 0 回**。画質一覧と同じ応答を使い回す)。タイトルとゲーム名は文字起こしの `initial_prompt` の種になり (`PipelineContext.vod_title` / `vod_game`)、固有名詞の誤認識が減る | `archive.category.enabled = false` |
 | **R8** (ver15) | **「必ず残す区間」の保護** (`archive/keep_events.py` + `silence_cutter.build_keep_segments(protect=…)`)。音の立ち上がり (D1) とコメントの急増 (D2) は **AI を使わずに** 効く。保護区間は候補へ必ず入り、その区間だけ無音カットを掛けない | `archive.keep_rules.enabled = false` / `archive.keep_rules.protect_silence_cut = false` / 既定の `apply_to = "ai_scan"` では**機械式採点だけの実行は従来と完全に同一** |
+| **R9** (ver17) | **候補の積み上げの目標尺を「残り枠」で決める** (`archive/pipeline.candidate_target_sec`)。利用者が名指しした区間が先に枠を取るため、機械式の候補は**完成尺 − その区間**だけ集める。名指しが無い実行 (= AI を使わない実行のすべて) では**従来と同一の値**になる | `archive.scoring.target_mode = "absolute"` |
 | R5 | コメント役割の折り返しを実効幅で行う (`キャンバス幅 − comment_margin_l − comment_margin_r − comment_bg_padding_px × 2 − 縁取り`)。配信者と同じ幅で折ると背景の箱から文字がはみ出す | `subtitle.wrap_mode = "length"` (従来の文字数折り返し) |
 
 `keep_segments` が連続している (無音を取り除いていない) 場合、R1 の実効の間は
@@ -956,7 +969,8 @@ R1' と R2' で使う設定は 3 つ。
                               残存率を補正する ((保護 + (尺-保護) × kept) / 尺)
        archive/clip_writer.py VOD 絶対秒 → 素材内の秒 (media_vod_start の引き算)
        modules/silence_cutter.py  残す区間と保護区間の**和集合**を取る
-       ai/plan_validator.py   保護区間を部分的に切るシーンを覆う側へ広げる (V16)
+       ai/plan_validator.py   保護区間は**広げない** (V16 は既定 off / error 20261204 R1)。
+                              同じ区間になったシーンは 1 本へ畳む (V17)
 ```
 
 #### 決まっていること
@@ -988,10 +1002,13 @@ R1' と R2' で使う設定は 3 つ。
 | `archive.keep_rules.max_protect_ratio` | `0.35` | 素材尺に対する保護の上限 |
 | `archive.keep_rules.max_protect_sec` | `180` | イベント 1 件から作る区間の上限 |
 | `archive.keep_rules.merge_gap_sec` | `5.0` | この隙間以内は 1 区間へ繋ぐ |
+| `archive.keep_rules.warn_ratio` | `0.25` | 繋いだ 1 本がこの割合以上なら WARNING (落とさない / error 20261204 R4) |
+| `archive.keep_rules.warn_sec` | `300` | 繋いだ 1 本がこの秒以上なら WARNING (同上) |
 | `archive.keep_rules.reaction.*` | `rise_db 6.0` 他 | D1 の立ち上がり・基準窓・最小秒・クールダウン・上限件数 |
 | `archive.keep_rules.comment_spike.*` | `ratio 3.0` 他 | D2 の窓・倍率・最低件数・加点 |
 | `archive.keep_rules.<genre>.events` | §B.8 の表 | ジャンル別の種類 → `[前の秒, 後の秒]` |
 | `archive.keep_rules.<genre>.guide` | 同上 | AI へ渡す出来事の説明 (「危ない」の定義など) |
+| `archive.keep_rules.exclude_fixed` | `true` | 利用者が名指しした区間の中は保護しない (付録 B.10) |
 | `archive.keep_rules.drop_kinds` | `[]` | 保護しない種類。利用者の指示 (B.9 形 B) の入口。ふだんは空 |
 | `archive.keep_rules.only_kinds` | `[]` | これだけ保護する種類 (空でなければ `drop_kinds` より強い) |
 | `ai.event_scan.*` | `max_calls 12` 他 | D3 のフレーム間隔・アンカー幅・件数・画像枚数・確信度の下限 |
@@ -1085,3 +1102,103 @@ R1' と R2' で使う設定は 3 つ。
 * 検査は `tests/test_ai_user_request*.py` / `test_ai_request_payload.py` /
   `test_ai_request_dialog.py` / `test_ai_request_settings_dialog.py` /
   `test_archive_tab_request.py` が固定している。
+
+### B.10 ver17 (2026-12-04) AI への指示を最優先に置く処理順
+
+要望: **「この指示がどれくらい実現できているかでこのソフトの価値が決まる」**(利用者 2026-12-04)。
+優先順位を **① 利用者の指示 → ② カテゴリー別の編集 (B.8) → ③ 機械式の既存処理** と定義し、
+**枠を取る順番**として実装する。設計は `docs/request/ver17/resolve1.md` (実装記録は同 §17)。
+
+発端は実測の事故 — 「フリー走行・予選・スプリント決勝・フィーチャーレース決勝をフルで残す」
+という指示に対し、**フリー走行だけ**が残った。原因は順番であり、機械式の候補の積み上げが
+先に素材 3780s (全長の 34%) を確定させ、予選以降は候補ごと落ちていた。
+あわせて指示が受付段で `keep=off` へ読み替えられ、区間を強制的に残す唯一の経路 (B.8 の保護)
+まで止まっていた。
+
+#### 枠を取る順番 (= この版の本体)
+
+```
+採点スイープ (AI / 1 回) ─→ 山 moments[] + **素材の地図 segments[]**   ← 同じ応答に同梱 (費用 +0)
+                                        │
+受付 (AI / 1 回) ─ 形 D spans[] ────────┤
+                                        ▼
+            ① 指示の割付  名前 → 秒  fixed[] / banned[] / prefer[] / missing[]
+                                        ▼
+            ② カテゴリー規則 (B.8)   fixed の中には作らない
+                                        ▼
+            ③ 機械式の採点           目標尺 = 完成尺 − fixed (= remaining)
+                                        ▼
+               候補 (fixed は kind="fixed" の強制区間として必ず入る)
+```
+
+* **地図 (`segments[]`)** … 「どこが何の場面か」。章 (Twitch chapters) → ジャンル区間 →
+  AI の地図の順で重ね、何も無ければ全長 1 件。`ai/plan_schema.normalize_segments` が
+  チャンクの外・壊れた範囲・短すぎる区切りを落とし、`scene_scanner.join_segments` が
+  **チャンク境界で切れた同じ見出しを 1 本へ**繋ぐ。
+* **形 D (`spans[]`)** … 受付の 4 つめの形 (A 文 / B 保護 / C 設定 / **D 区間**)。
+  `action` は `keep_full` / `drop` / `prefer`、`match` は名前・時刻・種類。
+  **秒は AI に作らせない** (地図の秒だけを使う)。
+* **割付** (`ai/request_spans.py`) … NFKC + 小文字 + 区切り落としで正規化し、別名表を
+  双方向に引いて部分一致を取る。接する区間は繋ぐが**離れた区間は繋がない**。
+  当たらなかった語は捨てずに `missing` で返す (= 確認の材料)。
+
+#### 固定区間 (fixed) の扱い
+
+| 段 | 何をするか |
+|---|---|
+| 候補 | `kind="fixed"` の強制区間。**パディングを付けない**。重なる機械の窓は飛ばす (`select_top_events(avoid=…)`) |
+| 無音カット | **掛けない** (2026-12-04 の回答。`ai.request.spans.protect_silence_cut`)。B.8 の保護と同じ経路で運ぶが、1 件の上限 `max_protect_sec` は受けない |
+| 文字起こし | **評価用はしない** (評価せずに残すことが決まっている。48 分の固定で約 43 分の節約)。書き出し段では従来どおり認識する = テロップは出る |
+| シーン評価 | 固定は評価の対象外 |
+| 構成 | `fixed_sections` として「必ず全部使う」節で渡し、落とされたら差し戻す (**P5**) |
+| レビュー | 固定に掛かる `trim` / `drop` を当てない。`reorder` は固定があるとき一切当てない (**P4**) |
+| 検証 | 畳み込みの後・尺調整の前に差し戻す (**V18**)。尺の間引き (V10) と末尾切りからも外す |
+| 出力先 | `ai.request.spans.apply_to` (既定 `["youtube_long"]`)。縦などへは効かせない |
+
+#### 尺が足りないとき (実行前の確認 1 枚)
+
+長い工程 (取得・認識) の**前に** 1 枚だけ出す。出す条件は 3 つだけ
+(① 名前が見つからない ② 固定の合計が完成尺の上限超え ③ 固定が全長のほとんど)。
+②の選択肢は **A 上限を上げる** (この実行だけ / 3600 秒まで) と
+**C 尺内に収める** (固定を外し「優先」として扱う) の 2 つで、
+**B 分けて出すは未対応**とその場に書いてある。
+
+#### 指示の実現度 (6 指標)
+
+`ai/request_spans.achievement()`。要求した数 / 割り付いた数と秒 / 構成に残った数と秒 /
+出力に残った秒 / **実現率** (出力 ÷ 割付) / 差し戻した回数。出し先は 3 つ。
+
+* ログ 1 行 — `指示の実現: 要求 4 件 / 割付 4 件 2880s / 構成 4 件 2650s / 出力 2650s (実現率 0.92) / 差し戻し 1 件`
+* `<project>.plan.json` の `generated.request`
+* レビューの読み物の先頭「**指示の扱い**」節 (割り付かなかった語とその理由を書く)
+
+#### setting.json (`ai.request.spans` / `ai.scan.map`)
+
+| キー | 既定 | 意味 |
+|---|---|---|
+| `ai.request.spans.enabled` | `true` | 形 D を使う |
+| `ai.request.spans.max_spans` | `8` | 1 回の指示で受ける区間の数 |
+| `ai.request.spans.ask_ai` | `true` | 当たらなかった語を AI へもう 1 回だけ突き合わせる |
+| `ai.request.spans.confirm` | `true` | 実行前の確認を出す |
+| `ai.request.spans.on_not_found` | `"ask"` | `ask` / `ignore` / `stop` |
+| `ai.request.spans.max_fixed_ratio` | `0.8` | これを超えたら「ほぼ全部です」と確認する |
+| `ai.request.spans.apply_to` | `["youtube_long"]` | 固定を効かせる出力先 |
+| `ai.request.spans.protect_silence_cut` | `true` | 固定へ無音カットを掛けない |
+| `ai.request.spans.aliases` | 予選 / 決勝 / スプリント / フリー走行 | 呼び名 → 画面の語 (英語含む) |
+| `ai.scan.map.enabled` | `true` | 採点スイープへ地図を同梱する |
+| `ai.scan.map.max_segments` | `40` | 地図の件数の上限 |
+| `ai.scan.map.min_segment_sec` | `60` | これより短い区切りは落とす |
+
+本文側の 2 鍵 (`archive.scoring.target_mode` / `archive.keep_rules.exclude_fixed`) は
+**AI を使わない実行でも効く**ため §6.3 と B.6 の R9 に置いた。
+
+#### 回帰を防いでいる構造
+
+* `ai.request.spans.enabled=false` + `ai.scan.map.enabled=false` +
+  `archive.scoring.target_mode="absolute"` で **ver16 の振る舞い**へ戻る。
+* 指示の区間が無い実行では、`fixed` を受ける引数がすべて空になり
+  (`validate(fixed=None)` / `apply_issues(fixed=None)` / `detect(exclude=None)` /
+  `select_top_events(avoid=None)`)、**payload・呼び出し回数・候補の秒数が ver16 と一致**する。
+* 検査は `tests/test_request_spans.py` / `test_scene_map.py` / `test_pipeline_target.py` /
+  `test_archive_tab_fixed.py` と、`test_ai_planner.py` / `test_ai_plan_validator.py` /
+  `test_ai_reviewer.py` / `test_ai_runner.py` への追記が固定している。

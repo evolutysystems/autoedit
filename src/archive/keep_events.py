@@ -20,6 +20,12 @@ SOURCE_AUDIO = "audio"
 SOURCE_COMMENT = "comment"
 SOURCE_AI = "ai"
 
+# 保護区間の出どころ (ver17 resolve1 §4.4 / §5.3)。
+# category = ジャンル規則が作ったもの (総量の上限の対象)
+# request  = 利用者が名指しした区間 (上限の対象外 / 出力へ 1:1 で乗る)
+ORIGIN_CATEGORY = "category"
+ORIGIN_REQUEST = "request"
+
 # イベントの種類 (ver15 resolve1 §5.1)。ジャンル別の規則の鍵と一致させる。
 KIND_REACTION = "reaction"
 KIND_KILL = "kill"
@@ -229,7 +235,7 @@ def apply_comment_bonus(events, spikes, cfg):
 # ai_events  : ai/event_scan.scan の結果 (D3)。**渡されたときだけ使う**
 # 戻り値: [{"start","end","at","kind","genre","source","score","label",…}] (start 昇順)
 def detect(audio_scan=None, comments=None, duration_sec=0.0, spans=None,
-           settings=None, cfg=None, ai_events=None):
+           settings=None, cfg=None, ai_events=None, exclude=None):
     cfg = cfg if isinstance(cfg, dict) else config.keep_rules_config(settings)
     duration = float(duration_sec or 0.0) or float((audio_scan or {}).get("duration", 0.0) or 0.0)
 
@@ -241,12 +247,37 @@ def detect(audio_scan=None, comments=None, duration_sec=0.0, spans=None,
         if normalized:
             events.append(normalized)
 
+    # 利用者の指示で必ず残す区間 (fixed) の中は保護しない (ver17 resolve1 §5.1)。
+    # もう残ることが決まっているため、ここで保護を作っても総量を食うだけである。
+    # exclude を渡さない呼び出しは従来と完全に同一。
+    dropped = _drop_inside(events, exclude)
+    if dropped:
+        _logger.info("指示の区間の中にある出来事 %d 件は保護しません (もう残ります)",
+                     dropped)
+
     for event in events:
         event["genre"] = category.genre_at(spans, event["at"])
         event["label"] = label_of(event["kind"])
     events.sort(key=lambda e: (e["start"], e["kind"]))
 
     return events
+
+
+# 除外する区間の中にあるアンカーを events から外す (ver17 resolve1 §5.1)。
+# 戻り値: 外した件数 (events は破壊的に書き換える)
+def _drop_inside(events, exclude):
+    ranges = [(float(item.get("start", 0.0)), float(item.get("end", 0.0)))
+              for item in exclude or []
+              if float(item.get("end", 0.0)) > float(item.get("start", 0.0))]
+    if not ranges or not events:
+        return 0
+    kept = [event for event in events
+            if not any(start <= float(event["at"]) <= end for start, end in ranges)]
+    dropped = len(events) - len(kept)
+    if dropped:
+        events[:] = kept
+
+    return dropped
 
 
 # AI が返した出来事を内部形式へ直す (範囲の壊れたものは捨てる)
@@ -314,8 +345,11 @@ def merge_ai_events(events, ai_events, spans=None, duration_sec=0.0):
 # ③ 重なり / merge_gap_sec 以内の隙間を 1 つへ繋ぐ (連続発生は重ねるのが要望)
 # ④ 合計が素材尺の max_protect_ratio を超えたら、点の低いイベントから落とす
 #
-# 戻り値: [{"start","end","labels","kinds","score"}] (start 昇順)
-def to_protect_ranges(events, duration_sec, settings=None, cfg=None):
+# exclude_sec: 利用者の指示で必ず残す区間の合計 (ver17 resolve1 §5.3)。
+#              ④の母数を「全長 - この秒」にする。0 なら従来と完全に同一。
+# 戻り値: [{"start","end","labels","kinds","score","source"}] (start 昇順)
+def to_protect_ranges(events, duration_sec, settings=None, cfg=None,
+                      exclude_sec=0.0):
     cfg = cfg if isinstance(cfg, dict) else config.keep_rules_config(settings)
     duration = float(duration_sec or 0.0)
     if duration <= 0 or not events:
@@ -329,7 +363,10 @@ def to_protect_ranges(events, duration_sec, settings=None, cfg=None):
     if not padded:
         return []
 
-    limit = float(cfg.get("max_protect_ratio", 0.35) or 0.0) * duration
+    # 上限の母数は「全長 - 指示の区間」 (ver17 resolve1 §5.3)。
+    # fixed が全長の 8 割を占める実行で、残り 2 割へ 35% まで保護が湧くのを防ぐ。
+    base = max(duration - max(float(exclude_sec or 0.0), 0.0), 0.0) or duration
+    limit = float(cfg.get("max_protect_ratio", 0.35) or 0.0) * base
     gap = float(cfg.get("merge_gap_sec", 5.0) or 0.0)
     ranges = _merge(padded, gap)
     dropped = 0
@@ -346,8 +383,30 @@ def to_protect_ranges(events, duration_sec, settings=None, cfg=None):
     _logger.info("保護区間: %d 件 / 合計 %.1fs (素材 %.1fs の %.1f%%)",
                  len(ranges), total, duration,
                  total / duration * 100.0 if duration > 0 else 0.0)
+    _warn_large(ranges, duration, cfg)
 
     return ranges
+
+
+# 繋いだ結果が大きすぎる 1 本を**警告する** (docs/error/20261204/resolve.md R4)。
+#
+# 落としはしない。ver15 の決まり (連続発生は重ねる / IRL は前後 1 分) は変えず、
+# 「構成がここへ 2 シーン置くと同じクリップが並ぶ」危険を気づけるようにするだけ。
+def _warn_large(ranges, duration, cfg):
+    ratio_limit = float(cfg.get("warn_ratio", 0.25) or 0.0)
+    sec_limit = float(cfg.get("warn_sec", 300.0) or 0.0)
+    for span in ranges:
+        length = max(float(span["end"]) - float(span["start"]), 0.0)
+        ratio = length / duration if duration > 0 else 0.0
+        too_long = sec_limit > 0 and length >= sec_limit
+        too_wide = ratio_limit > 0 and ratio >= ratio_limit
+        if too_long or too_wide:
+            _logger.warning(
+                "保護区間 1 本が %.1fs (素材の %.1f%%) あります: %.1f-%.1fs [%s]。"
+                "連なったイベントが 1 本に繋がった可能性があります"
+                " (繋いだ結果には max_protect_sec が掛かりません)",
+                length, ratio * 100.0, float(span["start"]), float(span["end"]),
+                "/".join(str(k) for k in (span.get("kinds") or [])) or "不明")
 
 
 # 1 件のイベントへ前後のパディングを足す (規則に無い種類は保護しない)
@@ -406,7 +465,9 @@ def _merge(spans, gap=0.0):
         merged.append({"start": span["start"], "end": span["end"],
                        "score": span["score"], "labels": list(span["labels"]),
                        "kinds": list(span["kinds"]),
-                       "count": int(span.get("count", 1))})
+                       "count": int(span.get("count", 1)),
+                       # 出どころ (ver17 resolve1 §4.4)。ここはジャンル規則の側
+                       "source": ORIGIN_CATEGORY})
 
     return merged
 
@@ -431,6 +492,33 @@ def to_sections(ranges):
                          "kind": "keep"})
 
     return sections
+
+
+# 利用者が名指しした区間 (fixed) を保護区間の形へ直す (ver17 resolve1 §4.4)
+#
+# **無音カットを掛けない区間の出どころを 1 本に保つ**ための関数である。
+# 新しい経路を作らず、ver15 の keeps[] へ合流させて
+# clip_writer(keeps=…) → silence_cutter(protect=…) まで同じ道で運ぶ。
+# ジャンル規則の上限 (max_protect_sec / max_protect_ratio) は**掛けない** (§5.3)。
+def from_fixed(fixed):
+    out = []
+    for item in fixed or []:
+        start, end = float(item.get("start", 0.0)), float(item.get("end", 0.0))
+        if end - start <= _MIN_SECTION_SEC:
+            continue
+        label = str(item.get("label", "") or "")
+        out.append({"start": start, "end": end, "score": 0.0,
+                    "labels": [label] if label else [],
+                    "kinds": [ORIGIN_REQUEST], "count": 1,
+                    "source": ORIGIN_REQUEST})
+
+    return out
+
+
+# 出どころで絞る (ver17 resolve1 §5.3)。source を持たない従来の要素は category 扱い。
+def by_origin(ranges, origin):
+    return [item for item in ranges or []
+            if str(item.get("source", ORIGIN_CATEGORY)) == origin]
 
 
 # 保護区間を (start, end) の対の一覧へ直す (silence_cutter の protect 用)

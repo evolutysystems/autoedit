@@ -3,6 +3,7 @@
 # → 採点開始 → 全クリップ文字起こし → 結果画面(採点グラフ+字幕編集+プレビュー) で一括編集
 # → 完了で切り抜き+字幕焼き込み+結合。
 # コメント採点(ｗ数・急増ボーナス)は chat 取得時に有効化される (resolve17 §4.4.1)。
+import copy
 import os
 from datetime import datetime
 
@@ -127,6 +128,11 @@ class TwitchRestoreWorker(QThread):
         self.finished_ok.emit(me, videos)
 
 
+# 完成尺の上限として受付が許す最大 (ver17 resolve1 §8.1)。
+# ai/user_request._specs() の max_sec の範囲 (60〜3600) と同じ値にしてある。
+_MAX_OUTPUT_SEC = 3600.0
+
+
 # 取得(Twitch)+採点(analyze)をワーカースレッドで実行する
 # job: {"mode","input_path","url","chat_path"}。twitch モードは VOD/コメントを取得してから採点する。
 # 秒を「約 n 分」の形へ整える (resolve3 R13)
@@ -146,12 +152,17 @@ class ArchiveAnalyzeWorker(QThread):
     # use_ai_scan: AI の採点スイープ (①' / resolve3.md §3.4) を回すか。
     #   False なら scan を渡さず、**従来と完全に同じ**採点になる。
     #   同意の確認は呼び出し側 (GUI スレッド) が済ませてから True を渡す。
-    def __init__(self, job, settings, auth=None, use_ai_scan=False, parent=None):
+    # request_spans: 利用者が名指しした区間 (形 D / ver17 resolve1 §4.1)。
+    #   採点の中で秒へ割り付け、候補の積み上げより先に枠を取る。
+    #   None なら ver16 と完全に同じ採点になる。
+    def __init__(self, job, settings, auth=None, use_ai_scan=False, parent=None,
+                 request_spans=None):
         super().__init__(parent)
         self._job = job
         self._settings = settings
         self._auth = auth
         self._use_ai_scan = bool(use_ai_scan)
+        self._request_spans = list(request_spans or [])
         # 利用量の記録はスイープを回すときだけ持つ (§17.2 と同じ作法)
         self._tracker = (ai_usage_log.UsageTracker(settings)
                          if self._use_ai_scan else None)
@@ -170,7 +181,9 @@ class ArchiveAnalyzeWorker(QThread):
                                       scan=self._scan(),
                                       meta=meta,
                                       event_scan=self._event_scan(),
-                                      classify=self._classify())
+                                      classify=self._classify(),
+                                      # 利用者が名指しした区間 (ver17 §4)
+                                      request_spans=self._request_spans)
             # vod_source は「元 VOD を手放したあとに区間だけ取り直す」ための控え
             # (ver9 resolve5 §4.3)。ローカル動画経路では None になる。
             self.finished_ok.emit({"result": result, "input_path": input_path,
@@ -1129,7 +1142,11 @@ class ArchiveTabWidget(QWidget):
 
         self._analyze_worker = ArchiveAnalyzeWorker(
             job, self._active_settings(), auth=self._auth, use_ai_scan=use_ai_scan,
-            parent=self)
+            parent=self,
+            # 利用者が名指しした区間 (形 D / ver17 resolve1 §4.1)。
+            # 採点が始まる前に決まっているため、ここで渡せる。
+            request_spans=(self._run_directive.spans
+                           if self._run_directive is not None else None))
         self._analyze_worker.progress.connect(self._on_progress)
         self._analyze_worker.finished_ok.connect(self._on_analyze_done)
         self._analyze_worker.failed.connect(self._on_failed)
@@ -1309,6 +1326,13 @@ class ArchiveTabWidget(QWidget):
     # ===== 経路 D (AI 編集 / §18.1) =====
 
     def _start_ai(self, payload, result):
+        # 指示の区間の確認 (ver17 resolve1 §4.6 / §8)。
+        # 見つからない語・尺の超過・ほぼ全部が固定のときだけ 1 枚出す。
+        # やめる を選ばれたら AI 編集へ進まない (採点結果は残る)。
+        if not self._confirm_fixed(result):
+            self.status_label.setText(tr("AI の編集を始めませんでした"))
+
+            return
         register_fonts_in_dir(resolve_fonts_dir(self._active_settings()))
         vod_source = payload.get("vod_source") if isinstance(payload, dict) else None
         meta = payload.get("meta") if isinstance(payload, dict) else None
@@ -1331,6 +1355,139 @@ class ArchiveTabWidget(QWidget):
         self._spinner_message = tr("AI が編集しています…")
         self._set_running(True)
         self._ai_worker.start()
+
+    # 指示の区間を実行前に確認する (ver17 resolve1 §4.6 / §8.3)。
+    #
+    # **何も当たらなければダイアログは出ない** (黙って進む)。出すのは 3 つだけ:
+    #   ① 名前が見つからなかった      → 続ける / やめる
+    #   ② 固定の合計が完成尺の上限超え → 上限を上げる / 尺内に収める / やめる
+    #   ③ 固定が全長のほとんど         → 続ける / やめる
+    # 戻り値: AI 編集へ進むか。
+    def _confirm_fixed(self, result):
+        if not isinstance(result, dict):
+            return True
+        cfg = ai_config.ai_config(self._active_settings())["request"].get("spans") or {}
+        if not cfg.get("enabled", True) or not cfg.get("confirm", True):
+            return True
+        fixed = list(result.get("fixed") or [])
+        missing = list(result.get("fixed_missing") or [])
+        if not fixed and not missing:
+            return True
+        fixed_sec = sum(max(float(item.get("end", 0.0)) - float(item.get("start", 0.0)),
+                            0.0) for item in fixed)
+        duration = float(result.get("duration") or 0.0)
+
+        # ① 見つからなかった語
+        if missing and str(cfg.get("on_not_found", "ask")) != "ignore":
+            if str(cfg.get("on_not_found", "ask")) == "stop":
+                return False
+            names = "・".join(str(item.get("value", "")) for item in missing)
+            labels = [str(piece.get("label", "")) for piece in
+                      (result.get("segments") or []) if piece.get("label")]
+            text = tr("指示のうち次が見つかりませんでした: {names}", names=names)
+            if labels:
+                text += "\n" + tr("この配信にあった場面: {labels}",
+                                   labels=" / ".join(labels[:12]))
+            text += "\n\n" + tr("見つかった区間だけで編集を続けますか？")
+            if QMessageBox.question(
+                    self, tr("指示の確認"), text,
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.Yes) != QMessageBox.Yes:
+                return False
+
+        if not fixed:
+            return True
+
+        # ② 完成尺の上限を超える (§8.2 の A と C。B = 分けて出すのは未対応)
+        if not self._confirm_fixed_length(fixed_sec, cfg, result):
+            return False
+
+        # ③ ほぼ全部を残す指示
+        ratio_limit = float(cfg.get("max_fixed_ratio", 0.8) or 0.0)
+        if duration > 0 and ratio_limit > 0 and fixed_sec > duration * ratio_limit:
+            if QMessageBox.question(
+                    self, tr("指示の確認"),
+                    tr("指示の区間は {length} で、配信のほぼ全部です。続けますか？",
+                       length=_fmt_minutes(fixed_sec)),
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.Yes) != QMessageBox.Yes:
+                return False
+
+        return True
+
+    # 指示の合計が完成尺の上限を超えるときの 3 択 (ver17 resolve1 §8.2 / §8.3)。
+    #
+    # A 上限を上げる (fixed が 60 分以内のときの既定)
+    # C 尺内に収める (指示を「優先」へ落とす。fixed を外す)
+    # B 分けて出す … **未対応** (次の ver / §13)
+    def _confirm_fixed_length(self, fixed_sec, cfg, result):
+        targets = [str(name) for name in (cfg.get("apply_to") or [])]
+        if not targets:
+            targets = [str(name) for name in
+                       (ai_config.ai_config(self._active_settings())["plan"]
+                        .get("targets") or [])]
+        settings = self._active_settings()
+        plan_cfg = ai_config.ai_config(settings)["plan"]
+        limit = 0.0
+        for name in targets:
+            values = plan_cfg.get(name) or {}
+            limit = max(limit, float(values.get("max_sec") or 0.0))
+        if limit <= 0 or fixed_sec <= limit:
+            return True
+
+        raisable = fixed_sec <= _MAX_OUTPUT_SEC
+        box = QMessageBox(self)
+        box.setWindowTitle(tr("尺の確認"))
+        box.setText(tr("指示の区間は {length} です。いまの上限は {limit} です。",
+                       length=_fmt_minutes(fixed_sec), limit=_fmt_minutes(limit)))
+        box.setInformativeText(
+            tr("分けて出すのは未対応です (1 本にまとめます)。")
+            if raisable else
+            tr("上限は {max} までしか上げられません。分けて出すのは未対応です。",
+               max=_fmt_minutes(_MAX_OUTPUT_SEC)))
+        raise_btn = box.addButton(
+            tr("上限を {length} へ上げる", length=_fmt_minutes(fixed_sec)),
+            QMessageBox.AcceptRole) if raisable else None
+        shrink_btn = box.addButton(tr("尺内に収める (指示は優先として扱う)"),
+                                   QMessageBox.DestructiveRole)
+        cancel_btn = box.addButton(tr("やめる"), QMessageBox.RejectRole)
+        box.setDefaultButton(raise_btn or shrink_btn)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is cancel_btn:
+            return False
+        if raise_btn is not None and clicked is raise_btn:
+            self._raise_max_sec(targets, fixed_sec)
+
+            return True
+
+        # C: fixed を外し、呼び名を文の指示へ移す (尺の中で優先してもらう)
+        labels = [str(item.get("label", "")) for item in (result.get("fixed") or [])
+                  if item.get("label")]
+        result["fixed"] = []
+        result["fixed_prefer"] = list(result.get("fixed_prefer") or []) + [
+            {"value": label, "why": "length"} for label in labels]
+        if labels and self._run_directive is not None:
+            self._run_directive.rules = list(self._run_directive.rules) + [
+                tr("{labels} を優先して長めに残す", labels="・".join(labels[:3]))]
+        _logger.info("指示の区間を優先扱いへ落としました (尺の上限 %.0fs を超過)",
+                     fixed_sec)
+
+        return True
+
+    # この実行だけ完成尺の上限を上げる (§8.2 の A)。setting.json は変えない。
+    def _raise_max_sec(self, targets, fixed_sec):
+        wanted = int(min(float(fixed_sec), _MAX_OUTPUT_SEC))
+        base = self._run_settings if self._run_settings is not None else self._settings
+        copied = copy.deepcopy(base)
+        for name in targets:
+            plan = copied.setdefault("ai", {}).setdefault("plan", {})
+            values = plan.setdefault(name, {})
+            # **鍵を 1 つずつ当てる** (節ごとの代入はしない)
+            values["max_sec"] = wanted
+        self._run_settings = copied
+        _logger.info("この実行だけ完成尺の上限を %ds へ上げました (%s)",
+                     wanted, " / ".join(targets))
 
     # AI が組んだプロジェクトを**既存の編集画面**で開く (§18.1)。
     # ターゲットが複数のときは最初の 1 本を開き、残りは「編集の続き」から開ける。

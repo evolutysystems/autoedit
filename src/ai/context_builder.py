@@ -31,7 +31,8 @@ class AnalysisBundle:
 
     def __init__(self, source=None, cells=None, curve=None, candidates=None,
                  transcript=None, comments=None, profile=None, moments=None,
-                 kept_ratio=1.0, keeps=None, category=None, request=None):
+                 kept_ratio=1.0, keeps=None, category=None, request=None,
+                 fixed=None, segments=None):
         self.source = dict(source or {})
         self.cells = list(cells or [])
         self.curve = list(curve or [])
@@ -60,6 +61,11 @@ class AnalysisBundle:
         # 利用者が実行前に入力した指示 (ver16 resolve1 §5.2)。
         # ai/user_request.Directive か None。**None なら payload は従来と同一**。
         self.request = request
+        # 利用者が名指しした「必ず残す区間」(ver17 resolve1 §4 / 優先①)。
+        # 構成へ fixed_sections として渡し、検証とレビューに触らせない。
+        self.fixed = list(fixed or [])
+        # 素材の地図 (ver17 resolve1 §3)。読み物と確認ダイアログが使う
+        self.segments = list(segments or [])
 
     # 保護区間を AI の payload 用へ整える (ver15 resolve1 §7.4)
     # 送るのは時刻と種類だけ。点や由来は送らない (判断材料にはしない)。
@@ -76,6 +82,29 @@ class AnalysisBundle:
                         "kinds": [str(k) for k in (item.get("kinds") or [])]})
 
         return out
+
+    # 必ず残す区間を payload 用へ整える (ver17 resolve1 §7.1)。
+    #
+    # 送るのは時刻と呼び名だけ。**どう当てたか (by / source) は送らない**
+    # (判断材料にはしない / keep_payload と同じ作法)。
+    def fixed_payload(self):
+        out = []
+        for item in self.fixed:
+            if not isinstance(item, dict):
+                continue
+            start = round(float(item.get("start", 0.0) or 0.0), 1)
+            end = round(float(item.get("end", 0.0) or 0.0), 1)
+            if end <= start:
+                continue
+            out.append({"start": start, "end": end,
+                        "label": str(item.get("label", "") or "")})
+
+        return out
+
+    # 必ず残す区間の合計秒 (尺の整合 / §8)
+    def fixed_sec(self):
+        return round(sum(max(float(item.get("end", 0.0)) - float(item.get("start", 0.0)),
+                             0.0) for item in self.fixed), 3)
 
     # 利用者の指示を payload 用へ整える (ver16 resolve1 §5.2)。
     # 指示が無ければ None を返し、呼び出し側は鍵そのものを入れない。
@@ -163,12 +192,15 @@ def build(analysis, settings, source=None, comments=None, transcript=None,
         keeps=data.get("keeps"),
         category=data.get("category"),
         # 利用者が実行前に入力した指示 (ver16 resolve1 §5.2)
-        request=request)
+        request=request,
+        # 利用者が名指しした必ず残す区間と素材の地図 (ver17 resolve1 §4 / §3)
+        fixed=data.get("fixed"),
+        segments=data.get("segments"))
     _logger.info("AnalysisBundle: 候補 %d 件 / 窓 %d 件 / 文字起こし %d 件 / コメント %d 件"
-                 " / AI の山 %d 件 / 保護区間 %d 件 / 残存率 %.2f",
+                 " / AI の山 %d 件 / 保護区間 %d 件 / 指示の区間 %d 件 / 残存率 %.2f",
                  len(bundle.candidates), len(bundle.curve), len(bundle.transcript),
                  len(bundle.comments), len(bundle.moments), len(bundle.keeps),
-                 bundle.kept_ratio)
+                 len(bundle.fixed), bundle.kept_ratio)
 
     return bundle
 

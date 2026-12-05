@@ -131,7 +131,8 @@ class AskTest(unittest.TestCase):
     def test_cache_prefix(self):
         provider = _Provider(_edit(["a"]))
         user_request.ask("短めで", _SETTINGS, provider)
-        self.assertEqual(provider.requests[0].cache_prefix_id, "user_request-v1")
+        # v2 = 形 D (区間の名指し) を前置きへ足したときに上げた (ver17 §4.1)
+        self.assertEqual(provider.requests[0].cache_prefix_id, "user_request-v2")
 
     # サーバーが request を受け付けない間は classify として送る
     def test_role_falls_back(self):

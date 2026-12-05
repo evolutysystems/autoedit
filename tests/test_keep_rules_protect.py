@@ -108,6 +108,28 @@ class OverlapTest(unittest.TestCase):
                          sorted(ranges[0]["labels"]))
 
 
+# 繋いだ結果が大きすぎるときの警告 (docs/error/20261204/resolve.md R4)。
+# 落とさずに気づけるようにするだけ。
+class WarnTest(unittest.TestCase):
+
+    # 素材の 25% 以上・300 秒以上の 1 本は WARNING を出す
+    def test_large_merged_range_warns(self):
+        events = [_event("reaction", 600.0 + position * 30,
+                         genre=category.GENRE_IRL) for position in range(10)]
+
+        with self.assertLogs("src.archive.keep_events", level="WARNING") as logs:
+            keep_events.to_protect_ranges(events, 2040.0,
+                                          cfg=_cfg(max_protect_ratio=1.0))
+
+        self.assertTrue(any("保護区間 1 本が" in line for line in logs.output))
+
+    # ふつうの大きさでは出さない
+    def test_small_range_is_quiet(self):
+        with self.assertNoLogs("src.archive.keep_events", level="WARNING"):
+            keep_events.to_protect_ranges([_event("crash", 100.0)], 3600.0,
+                                          cfg=_cfg())
+
+
 class LimitTest(unittest.TestCase):
 
     # max_protect_sec は 1 件の長さに掛かる

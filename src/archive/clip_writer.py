@@ -680,14 +680,24 @@ def _transcribe(prepared_path, settings, eff_cfg):
 # 素材より前に掛かる分は切り落とし、素材の外に出る分は silence_cutter が
 # 実測の尺でクランプする (ここでは尺を測らない)。
 # keep_rules.protect_silence_cut が false のときは何も返さない (切り戻し用)。
-def _protect_for_media(protect_ranges, origin, settings):
+#
+# media_end_vod_sec を渡すと、**この素材と重なっていない保護区間は落とす**
+# (docs/error/20261204/resolve.md R4)。渡さないと従来どおり全部返す
+# (素材の尺を測りに行かない経路のため)。重なっていない区間を渡しても
+# silence_cutter 側でクランプされて無害だが、「clipN 保護区間 1 件」が
+# 全クリップに出てどこで効いたのか読めなくなっていた。
+def _protect_for_media(protect_ranges, origin, settings, media_end_vod_sec=None):
     if not protect_ranges:
         return []
     if not config.keep_rules_config(settings)["protect_silence_cut"]:
         return []
     base = float(origin or 0.0)
+    limit = (float(media_end_vod_sec)
+             if media_end_vod_sec is not None else None)
     out = []
     for start, end in protect_ranges:
+        if limit is not None and (float(end) <= base or float(start) >= limit):
+            continue            # この素材と重なっていない
         local_start = max(float(start) - base, 0.0)
         local_end = float(end) - base
         if local_end - local_start > 0.0:
@@ -751,7 +761,8 @@ def prepare_one_clip(input_path, settings, clip_settings, clip, ffmpeg_cfg, work
     # 保護区間を素材内の秒へ直す (ver15 resolve1 §7.2.2)。
     # 素材の先頭は media_vod_start 秒に当たる (clip["start"] を使うと最大 1 GOP ずれる)。
     # 素材の尾側のはみ出しは silence_cutter が実測の尺でクランプする。
-    protect_local = _protect_for_media(protect_ranges, media_vod_start, settings)
+    protect_local = _protect_for_media(protect_ranges, media_vod_start, settings,
+                                       media_end_vod_sec=clip["end"])
     # 音声解析・正規化: クリップの最初の編集として YouTube 向けラウドネスへ揃える
     # (resolve22 §5.4。スキップ/失敗時は raw がそのまま返るため分岐不要)
     #

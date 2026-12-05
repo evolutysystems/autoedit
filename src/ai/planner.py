@@ -21,7 +21,9 @@ from .scene_finder import USE_LONG, USE_SHORTS
 _logger = get_logger(__name__)
 
 # 前置きを使い回す意思表示 (§6.4)。役と版が同じなら前方一致でキャッシュへ乗る。
-_CACHE_PLAN = "plan-v1"
+# **前置きを書き換えたら番号を上げる** (前方一致が変わるため)。
+# v2 = 固定区間 (fixed_sections) と優先順の規約を足した (ver17 §7.1)
+_CACHE_PLAN = "plan-v2"
 _CACHE_EDIT = "edit_plan-v1"
 
 # ターゲットごとの用途 (重みの組 / §7.3)
@@ -53,8 +55,11 @@ def build(bundle, scenes, provider, settings, target, report=None, model=""):
         video_plan = _ask_video_plan(bundle, usable, provider, settings, target,
                                      limits, report)
     if video_plan is None:
-        # 換算済みの limits をそのまま渡す (縮退でも尺の基準を揃える / §9)
-        video_plan = fallback_video_plan(usable, settings, target, limits=limits)
+        # 換算済みの limits をそのまま渡す (縮退でも尺の基準を揃える / §9)。
+        # 固定区間 (優先①) は縮退でも守る (ver17 resolve1 §7.2)。
+        video_plan = fallback_video_plan(
+            usable, settings, target, limits=limits,
+            fixed=fixed_sections(bundle, usable, target, settings))
         report.add("P4", "video_plan", plan_schema.ACTION_DEFAULT, "local")
 
     edit_plan = None
@@ -84,7 +89,8 @@ def _ask_video_plan(bundle, scenes, provider, settings, target, limits, report):
                             max_chars=max_chars)
     request = AiRequest(
         role=ai_config.ROLE_PLAN, system=system,
-        payload=_plan_payload(bundle, scenes, limits, target, roles),
+        payload=_plan_payload(bundle, scenes, limits, target, roles,
+                              settings=settings),
         schema=plan_schema.video_plan_schema(target, max_reason_chars=max_chars),
         cache_prefix_id=_CACHE_PLAN, max_output_tokens=cfg["max_output_tokens"])
     try:
@@ -99,10 +105,11 @@ def _ask_video_plan(bundle, scenes, provider, settings, target, limits, report):
         return None
     report.extend(notes)
 
-    return _fit_sections(video_plan, scenes, limits, report)
+    return _fit_sections(video_plan, scenes, limits, report,
+                         fixed=fixed_sections(bundle, scenes, target, settings))
 
 
-def _plan_payload(bundle, scenes, limits, target, roles=()):
+def _plan_payload(bundle, scenes, limits, target, roles=(), settings=None):
     # 保護区間 (ver15 resolve1 §7.4)。「ここは必ず残る」ことを構成へ伝える。
     # **前置きは変えない** (キャッシュの前方一致を壊さないため / §6.4)。
     keeps = bundle.keep_payload() if hasattr(bundle, "keep_payload") else []
@@ -120,12 +127,123 @@ def _plan_payload(bundle, scenes, limits, target, roles=()):
     }
     if keeps:
         payload["keep_ranges"] = keeps
+    # 利用者が名指しした必ず残す区間 (優先① / ver17 resolve1 §7.1)。
+    # **シーンの番号で指す** (AI に新しい時刻を作らせないため)。
+    fixed = fixed_sections(bundle, scenes, target, settings)
+    if fixed:
+        payload["fixed_sections"] = fixed
+        # 尺の内訳を見せる (§7.1)。固定の分と、自由に使える残りを分けて書く
+        fixed_sec = sum(item["end"] - item["start"] for item in fixed)
+        payload["limits"] = dict(limits, fixed_sec=round(fixed_sec, 1),
+                                 free_sec=round(max(float(limits.get("max_sec") or 0.0)
+                                                    - fixed_sec, 0.0), 1))
     # 利用者の指示 (ver16 resolve1 §5.2)。無ければ鍵を入れない
     request = bundle.request_payload() if hasattr(bundle, "request_payload") else None
     if request:
         payload["user_request"] = request
 
     return payload
+
+
+# 必ず残す区間を「シーンの番号つきの固定区間」へ直す (ver17 resolve1 §7.1)。
+#
+# 区間は候補 (forced) としてすでにシーンへ入っているので、**重なるシーンを探して
+# その番号を付ける**。見つからない区間は渡さない (AI に時刻を作らせない)。
+#
+# fixed は横長の指示である。`ai.request.spans.apply_to` に無い出力先 (ショート等) では
+# 空を返し、区間は「参考」(prefer) として扱われる (§8.4)。
+def fixed_sections(bundle, scenes, target, settings=None):
+    ranges = bundle.fixed_payload() if hasattr(bundle, "fixed_payload") else []
+    if not ranges:
+        return []
+    apply_to = _spans_apply_to(bundle, settings)
+    if apply_to and target not in apply_to:
+        _logger.info("固定区間は %s にだけ効かせます (%s は参考)",
+                     " / ".join(apply_to), target)
+
+        return []
+    out = []
+    for item in ranges:
+        start, end = float(item["start"]), float(item["end"])
+        scene = _covering(scenes, start, end)
+        if scene is None:
+            continue
+        out.append({"scene_ref": scene.index,
+                    "start": round(max(start, scene.start), 3),
+                    "end": round(min(end, scene.end), 3),
+                    "label": str(item.get("label", "") or ""),
+                    "must_use": True, "must_use_full": True})
+
+    return out
+
+
+# 区間と最もよく重なるシーン (無ければ None)
+def _covering(scenes, start, end):
+    best, best_overlap = None, 0.0
+    for scene in scenes:
+        overlap = min(scene.end, end) - max(scene.start, start)
+        if overlap > best_overlap:
+            best, best_overlap = scene, overlap
+
+    return best
+
+
+# fixed を効かせる出力先 (§8.4)。設定が読めなければ空 = すべての出力先へ効かせる。
+def _spans_apply_to(bundle, settings=None):
+    try:
+        cfg = ai_config.ai_config(settings)["request"]["spans"] if settings else None
+    except Exception:  # noqa: BLE001 (設定が読めなくても構成は続ける)
+        cfg = None
+    if cfg is None:
+        cfg = getattr(bundle, "spans_cfg", None)
+
+    return [str(name) for name in ((cfg or {}).get("apply_to") or [])]
+
+
+# 構成が落とした・縮めた固定区間を機械が差し戻す (ver17 resolve1 §7.2)。
+#
+# AI が守らなかったときの歯止めである。**優先①は「守られたかどうか」を
+# 確かめられなければ意味が無い**ため、ここで数えて PlanReport へ残す。
+# 戻り値: (section の一覧, 差し戻した件数)
+def restore_fixed(sections, fixed, scenes, report=None):
+    if not fixed:
+        return sections, 0
+    by_ref = {scene.index: scene for scene in scenes}
+    out = [dict(section) for section in sections or []]
+    restored = 0
+    for item in fixed:
+        ref = item.get("scene_ref")
+        start, end = float(item["start"]), float(item["end"])
+        found = None
+        for section in out:
+            if section.get("scene_ref") == ref:
+                found = section
+                break
+        if found is None:
+            scene = by_ref.get(ref)
+            out.append({"role": plan_schema.DEFAULT_SCENE_ROLE, "scene_ref": ref,
+                        "start": start, "end": end,
+                        "reason": item.get("label", "") or "利用者の指示",
+                        "fixed": True})
+            restored += 1
+            if report is not None:
+                report.add("P5", "fixed_restored", plan_schema.ACTION_DEFAULT,
+                           "{0:.1f}-{1:.1f}".format(start, end))
+            continue
+        # 縮められていたら元へ戻す (指示は「フルで残す」である / §4.7)
+        if float(found.get("start", start)) > start + 0.05 \
+                or float(found.get("end", end)) < end - 0.05:
+            found["start"], found["end"] = start, end
+            restored += 1
+            if report is not None:
+                report.add("P5", "fixed_restored", plan_schema.ACTION_DEFAULT,
+                           "widen {0:.1f}-{1:.1f}".format(start, end))
+        found["fixed"] = True
+    out.sort(key=lambda section: float(section.get("start", 0.0)))
+    if restored:
+        _logger.info("固定区間を %d 件差し戻しました (構成が落とした / 縮めた)", restored)
+
+    return out, restored
 
 
 def _scene_payload(bundle, scene):
@@ -146,7 +264,7 @@ def _scene_payload(bundle, scene):
 
 # 構成の区間をシーンの範囲へ収める。範囲外の section は落とす (§8.1 の検証は §10 だが、
 # 「存在しないシーンを指した」のはここで分かるため先に落とす)。
-def _fit_sections(video_plan, scenes, limits, report):
+def _fit_sections(video_plan, scenes, limits, report, fixed=None):
     by_ref = {scene.index: scene for scene in scenes}
     sections = []
     for position, section in enumerate(video_plan.get("sections") or []):
@@ -173,6 +291,11 @@ def _fit_sections(video_plan, scenes, limits, report):
 
     video_plan["sections"] = sections or fallback_video_plan(
         scenes, None, video_plan["target"], limits=limits)["sections"]
+    # 固定区間の差し戻し (ver17 resolve1 §7.2)。**収める前に戻す**
+    # (戻してから尺を見ないと、戻した区間が上限で落ちる順番が生まれる)。
+    if fixed:
+        video_plan["sections"], _ = restore_fixed(video_plan["sections"], fixed,
+                                                  scenes, report)
 
     return video_plan
 
@@ -188,12 +311,17 @@ def _nearest(scenes, start):
 
 
 # AI 無しで組む構成 (縮退)。順位の上から尺が埋まるまで並べ、役割を割り当てる。
-def fallback_video_plan(scenes, settings, target, limits=None):
+def fallback_video_plan(scenes, settings, target, limits=None, fixed=None):
     limits = limits or _limits(settings, target)
     roles = plan_schema.SECTION_ROLE_ORDER.get(target, plan_schema.SCENE_ROLES)
-    chosen = []
-    total = 0.0
+    # 固定区間のシーンは**先に確保する** (ver17 resolve1 §7.2)。
+    # 縮退 (AI 無し) でも優先①が消えないようにする。
+    fixed_refs = {item.get("scene_ref") for item in (fixed or [])}
+    chosen = [scene for scene in scenes if scene.index in fixed_refs]
+    total = sum(scene.duration_sec for scene in chosen)
     for scene in scenes:
+        if scene.index in fixed_refs:
+            continue
         if limits["max_scenes"] and len(chosen) >= limits["max_scenes"]:
             break
         if limits["max_sec"] and total + scene.duration_sec > limits["max_sec"]:

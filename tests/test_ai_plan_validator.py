@@ -24,6 +24,10 @@ from src.exceptions import AiPlanError
 
 _LONG = {"ai": {"plan": {"youtube_long": {"min_sec": 0, "max_sec": 0,
                                           "max_scenes": 0}}}}
+# V16 (保護区間を覆う) を効かせた設定。既定は false (同 R1)
+_COVER = {"ai": {"plan": {"cover_protect": True,
+                          "youtube_long": {"min_sec": 0, "max_sec": 0,
+                                           "max_scenes": 0}}}}
 
 
 def _scene(scene_id, start, end, role="body", **extra):
@@ -436,11 +440,28 @@ class ReportTest(unittest.TestCase):
 # 適用段で弾かれて「適用できませんでした」が増えるだけなので、作る前に広げる。
 class ProtectedRangeTest(unittest.TestCase):
 
-    # 保護区間の途中で終わるシーンは覆う側へ広がる
-    def test_scene_is_widened_to_cover(self):
+    # 既定では**広げない** (docs/error/20261204/resolve.md R1)。
+    # 保護は書き出し段で「重なった部分だけ」効くため、ここで広げる必要が無く、
+    # 広げると同じ保護区間へ掛かった 2 シーンが同一区間になって素材が二重になる。
+    def test_scene_is_not_widened_by_default(self):
         plan = _plan([_scene("sc1", 100.0, 130.0)])
 
         validated, report = pv.validate(plan, settings=_LONG,
+                                        keeps=[{"start": 120.0, "end": 180.0}])
+
+        scene = validated["scenes"][0]
+        self.assertEqual(100.0, scene["source_start"])
+        self.assertEqual(130.0, scene["source_end"])
+        # 広げないが「保護区間を部分的にしか使っていない」ことは記録する (V16')
+        note = next(n for n in report.notes if n["check"] == "V16")
+        self.assertEqual(ps.ACTION_DEFAULT, note["action"])
+        self.assertIn("partial-keep", note["detail"])
+
+    # 保護区間の途中で終わるシーンは覆う側へ広がる (cover_protect = true のときだけ)
+    def test_scene_is_widened_to_cover(self):
+        plan = _plan([_scene("sc1", 100.0, 130.0)])
+
+        validated, report = pv.validate(plan, settings=_COVER,
                                         keeps=[{"start": 120.0, "end": 180.0}])
 
         scene = validated["scenes"][0]
@@ -452,7 +473,7 @@ class ProtectedRangeTest(unittest.TestCase):
     def test_scene_is_widened_backwards(self):
         plan = _plan([_scene("sc1", 100.0, 130.0)])
 
-        validated, _ = pv.validate(plan, settings=_LONG,
+        validated, _ = pv.validate(plan, settings=_COVER,
                                    keeps=[{"start": 60.0, "end": 110.0}])
 
         self.assertEqual(60.0, validated["scenes"][0]["source_start"])
@@ -462,7 +483,7 @@ class ProtectedRangeTest(unittest.TestCase):
     def test_untouched_protection_is_ignored(self):
         plan = _plan([_scene("sc1", 100.0, 130.0)])
 
-        validated, report = pv.validate(plan, settings=_LONG,
+        validated, report = pv.validate(plan, settings=_COVER,
                                         keeps=[{"start": 600.0, "end": 700.0}])
 
         self.assertEqual(100.0, validated["scenes"][0]["source_start"])
@@ -483,7 +504,7 @@ class ProtectedRangeTest(unittest.TestCase):
     def test_pairs_are_accepted(self):
         plan = _plan([_scene("sc1", 100.0, 130.0)])
 
-        validated, _ = pv.validate(plan, settings=_LONG, keeps=[(120.0, 150.0)])
+        validated, _ = pv.validate(plan, settings=_COVER, keeps=[(120.0, 150.0)])
 
         self.assertEqual(150.0, validated["scenes"][0]["source_end"])
 
@@ -491,10 +512,191 @@ class ProtectedRangeTest(unittest.TestCase):
     def test_widening_stops_at_the_duration(self):
         plan = _plan([_scene("sc1", 100.0, 130.0)], duration_sec=140.0)
 
-        validated, _ = pv.validate(plan, duration_sec=140.0, settings=_LONG,
+        validated, _ = pv.validate(plan, duration_sec=140.0, settings=_COVER,
                                    keeps=[(120.0, 300.0)])
 
         self.assertEqual(140.0, validated["scenes"][0]["source_end"])
+
+    # 同じ保護区間へ 2 シーンが掛かっても、同じ区間のクリップは生まれない
+    # (2026-12-04 の VOD 2948678747 の再現 / 同 R1・R2)
+    def test_two_scenes_on_one_keep_do_not_collide(self):
+        plan = _plan([_scene("sc1", 1330.0, 1450.0, "opening"),
+                      _scene("sc2", 1600.0, 1900.0)])
+
+        validated, _ = pv.validate(plan, settings=_LONG,
+                                   keeps=[(1327.0, 2038.0)])
+
+        ranges = [(s["source_start"], s["source_end"]) for s in validated["scenes"]]
+        self.assertEqual([(1330.0, 1450.0), (1600.0, 1900.0)], ranges)
+
+
+# V17 同じ区間になったシーンの畳み込み (docs/error/20261204/resolve.md R2)
+class DedupeSceneTest(unittest.TestCase):
+
+    # 同じ区間が 2 本 (10 分) → 1 本へ畳む
+    def test_identical_long_scenes_are_merged(self):
+        plan = _plan([_scene("sc1", 1327.0, 2038.0, "opening"),
+                      _scene("sc2", 1327.0, 2038.0)])
+
+        validated, report = pv.validate(plan, settings=_LONG)
+
+        self.assertEqual(1, len(validated["scenes"]))
+        self.assertIn("V17", _checks(report))
+
+    # 短い同じ区間は**残す** (「冒頭で山を見せ、後で全部見せる」使い回しを壊さない)
+    def test_short_identical_scenes_are_kept(self):
+        plan = _plan([_scene("sc1", 100.0, 130.0, "opening"),
+                      _scene("sc2", 400.0, 460.0),
+                      _scene("sc3", 100.0, 130.0)])
+
+        validated, report = pv.validate(plan, settings=_LONG)
+
+        self.assertEqual(3, len(validated["scenes"]))
+        self.assertNotIn("V17", _checks(report))
+
+    # 隣どうしで包んでいるときは、尺に関係なく広い方を残す
+    def test_neighbouring_contained_scene_is_merged(self):
+        plan = _plan([_scene("sc1", 100.0, 160.0, "opening"),
+                      _scene("sc2", 110.0, 150.0)])
+
+        validated, _ = pv.validate(plan, settings=_LONG)
+
+        self.assertEqual(1, len(validated["scenes"]))
+        self.assertEqual((100.0, 160.0), (validated["scenes"][0]["source_start"],
+                                          validated["scenes"][0]["source_end"]))
+
+    # 隣どうしが半分以上重なっていたら、後ろの頭を前の終わりへ寄せる (重複を作らない)
+    def test_overlapping_neighbour_is_trimmed(self):
+        plan = _plan([_scene("sc1", 100.0, 400.0, "opening"),
+                      _scene("sc2", 200.0, 500.0)])
+
+        validated, report = pv.validate(plan, settings=_LONG)
+
+        self.assertEqual(2, len(validated["scenes"]))
+        self.assertEqual(400.0, validated["scenes"][1]["source_start"])
+        self.assertIn("V17", _checks(report))
+
+    # 畳んだシーンへ向いていたテロップ・SE は残した方へ付け替える (捨てない)
+    def test_subtitles_follow_the_kept_scene(self):
+        plan = _plan([_scene("sc1", 1327.0, 2038.0, "opening"),
+                      _scene("sc2", 1327.0, 2038.0)])
+        plan["subtitles"] = [
+            {"scene_id": "sc1", "source_start": 1330.0, "source_end": 1333.0,
+             "text": "まえ"},
+            {"scene_id": "sc2", "source_start": 1400.0, "source_end": 1403.0,
+             "text": "あと"},
+        ]
+
+        validated, _ = pv.validate(plan, settings=_LONG)
+
+        self.assertEqual(["sc1", "sc1"],
+                         [s["scene_id"] for s in validated["subtitles"]])
+
+    # 付け替えで同じ本文・同じ時刻になったテロップは 1 本へ畳む
+    def test_duplicate_subtitles_are_dropped(self):
+        plan = _plan([_scene("sc1", 1327.0, 2038.0, "opening"),
+                      _scene("sc2", 1327.0, 2038.0)])
+        plan["subtitles"] = [
+            {"scene_id": "sc1", "source_start": 1330.0, "source_end": 1333.0,
+             "text": "同じ"},
+            {"scene_id": "sc2", "source_start": 1330.0, "source_end": 1333.0,
+             "text": "同じ"},
+        ]
+
+        validated, _ = pv.validate(plan, settings=_LONG)
+
+        self.assertEqual(1, len(validated["subtitles"]))
+
+    # 設定で切れる (切り戻し用)
+    def test_dedupe_can_be_disabled(self):
+        plan = _plan([_scene("sc1", 1327.0, 2038.0, "opening"),
+                      _scene("sc2", 1327.0, 2038.0)])
+        settings = {"ai": {"plan": {"dedupe": {"enabled": False},
+                                    "youtube_long": {"min_sec": 0, "max_sec": 0,
+                                                     "max_scenes": 0}}}}
+
+        validated, _ = pv.validate(plan, settings=settings)
+
+        self.assertEqual(2, len(validated["scenes"]))
+
+
+# V18 必ず残す区間の差し戻し (ver17 resolve1 §7.3)
+#
+# 検証は最後の砦である。構成・レビューを通り抜けて指示の区間が削られていたら、
+# ここで**元の幅へ戻す**。
+#   ・指示どおりなら印だけ付ける (区間は動かさない)
+#   ・一部しか使われていなければ覆う側へ広げる (ACTION_WRAP)
+#   ・まるごと落ちていれば挿し直す
+#   ・fixed のシーンは**尺調整で落とさない / 末尾を切らない** (V10 免除)
+#   ・fixed を渡さない従来の呼び出しは結果が変わらない
+class FixedRestoreTest(unittest.TestCase):
+
+    def test_exact_range_is_only_marked(self):
+        plan = _plan([_scene("a", 600.0, 2400.0)])
+
+        out, report = pv.validate(plan, 3600.0, _LONG, "youtube_long",
+                                  fixed=[{"start": 600.0, "end": 2400.0}])
+
+        self.assertEqual((600.0, 2400.0), (out["scenes"][0]["source_start"],
+                                           out["scenes"][0]["source_end"]))
+        self.assertTrue(out["scenes"][0]["fixed"])
+        self.assertNotIn("V18", _checks(report))
+
+    def test_partial_scene_is_widened(self):
+        plan = _plan([_scene("a", 1000.0, 1200.0)])
+
+        out, report = pv.validate(plan, 3600.0, _LONG, "youtube_long",
+                                  fixed=[{"start": 600.0, "end": 2400.0}])
+
+        self.assertEqual((600.0, 2400.0), (out["scenes"][0]["source_start"],
+                                           out["scenes"][0]["source_end"]))
+        self.assertIn("V18", _checks(report))
+
+    def test_missing_range_is_restored(self):
+        plan = _plan([_scene("a", 100.0, 160.0)])
+
+        out, report = pv.validate(plan, 3600.0, _LONG, "youtube_long",
+                                  fixed=[{"start": 600.0, "end": 2400.0}])
+
+        self.assertEqual(2, len(out["scenes"]))
+        restored = [scene for scene in out["scenes"] if scene.get("fixed")]
+        self.assertEqual([(600.0, 2400.0)],
+                         [(s["source_start"], s["source_end"]) for s in restored])
+        self.assertIn("V18", _checks(report))
+
+    # 素材の外は丸める (全長を超える指示で壊れない)
+    def test_clamped_to_the_material(self):
+        plan = _plan([_scene("a", 100.0, 160.0)], duration_sec=1800.0)
+
+        out, _ = pv.validate(plan, 1800.0, _LONG, "youtube_long",
+                             fixed=[{"start": 600.0, "end": 9999.0}])
+
+        self.assertEqual(1800.0,
+                         max(scene["source_end"] for scene in out["scenes"]))
+
+    # 尺の上限が来ても fixed は落とさない (優先① を尺で消さない)
+    def test_fixed_is_not_dropped_by_the_length_limit(self):
+        settings = {"ai": {"plan": {"youtube_long": {"min_sec": 0, "max_sec": 60,
+                                                     "max_scenes": 0}}}}
+        plan = _plan([_scene("a", 600.0, 2400.0), _scene("b", 3000.0, 3100.0)])
+
+        out, _ = pv.validate(plan, 3600.0, settings, "youtube_long",
+                             fixed=[{"start": 600.0, "end": 2400.0}])
+
+        kept = [(scene["source_start"], scene["source_end"])
+                for scene in out["scenes"]]
+        self.assertIn((600.0, 2400.0), kept)
+
+    # 従来の呼び出し (fixed なし) は何も起きない
+    def test_without_fixed_nothing_changes(self):
+        plan = _plan([_scene("a", 1000.0, 1200.0)])
+
+        out, report = pv.validate(plan, 3600.0, _LONG, "youtube_long")
+
+        self.assertEqual((1000.0, 1200.0), (out["scenes"][0]["source_start"],
+                                            out["scenes"][0]["source_end"]))
+        self.assertNotIn("V18", _checks(report))
+        self.assertNotIn("fixed", out["scenes"][0])
 
 
 if __name__ == "__main__":

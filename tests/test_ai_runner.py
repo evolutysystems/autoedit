@@ -89,7 +89,7 @@ class _AiProvider(AiProvider):
                 {"candidate_index": index, "start": None, "end": None,
                  "scores": {key: 60 for key in ps.SCORE_KEYS},
                  "summary": "要約", "reason": "理由"} for index in indexes]}
-        if request.cache_prefix_id == "plan-v1":
+        if request.cache_prefix_id == "plan-v2":
             scenes = request.payload["scenes"][:2]
 
             return {"target": request.payload["target"], "title": "題名",
@@ -251,6 +251,51 @@ class AiRunnerTest(RunnerBase):
 
         self.assertEqual([], [name for name in os.listdir(self.root)
                               if name.endswith(".timeline.json")])
+
+    # 同じ区間の素材は作り直さず、ファイルを複製して使い回す
+    # (docs/error/20261204/resolve.md R3)。10 分の区間なら切り出しと
+    # 文字起こしが丸ごと一度で済む。
+    def test_same_range_reuses_the_media(self):
+        cache = {}
+        plan = _plan([_scene("sc1", 100.0, 130.0, order=1),
+                      _scene("sc2", 500.0, 520.0, order=2),
+                      _scene("sc3", 100.0, 130.0, order=3)])
+
+        result = self.run_plan(plan, media_cache=cache)
+
+        # 用意したのは 2 区間だけ (3 本目は複製)
+        self.assertEqual([(0, 100.0, 130.0), (1, 500.0, 520.0)],
+                         [(index, start, end)
+                          for index, start, end, _, _ in self.prepared_calls])
+        # Timeline には 3 本並ぶ
+        self.assertEqual(3, len(result.timeline.base_clips(include_disabled=True)))
+
+    # 使い回した素材もプロジェクトの隣 (.media) に実体がある。
+    # 参照を共有すると、プロジェクトを開き直したときに素材を辿れない。
+    def test_reused_media_is_copied_next_to_the_project(self):
+        plan = _plan([_scene("sc1", 100.0, 130.0, order=1),
+                      _scene("sc2", 500.0, 520.0, order=2),
+                      _scene("sc3", 100.0, 130.0, order=3)])
+
+        result = self.run_plan(plan, media_cache={})
+
+        for clip in result.timeline.base_clips(include_disabled=True):
+            media = result.timeline.media_by_id(clip.media_id)
+            self.assertIsNotNone(media, clip.media_id)
+            self.assertTrue(os.path.isfile(media.path), media.path)
+            self.assertTrue(os.path.abspath(media.path).startswith(
+                os.path.abspath(result.media_dir)), media.path)
+
+    # キャッシュを渡さない呼び出しは従来と完全に同一 (回帰)。
+    # 同じ区間でも**作り直す** (使い回しは media_cache を渡したときだけ)。
+    def test_without_cache_every_scene_is_prepared(self):
+        plan = _plan([_scene("sc1", 100.0, 130.0, order=1),
+                      _scene("sc2", 500.0, 520.0, order=2),
+                      _scene("sc3", 100.0, 130.0, order=3)])
+
+        self.run_plan(plan)
+
+        self.assertEqual(3, len(self.prepared_calls))
 
     def test_progress_is_reported_in_order(self):
         labels = []
@@ -427,7 +472,7 @@ class RunAiTest(RunnerBase):
         self.assertTrue(os.path.exists(result.runs[0].project_path))
         self.assertTrue(os.path.exists(result.runs[0].plan_path))
         # edit_plan の鍵はテロップの扱い (subtitle_mode) で分かれる
-        self.assertEqual(["scene_eval-v1", "plan-v1", "edit_plan-v1-full"],
+        self.assertEqual(["scene_eval-v1", "plan-v2", "edit_plan-v1-full"],
                          [request.cache_prefix_id for request in provider.requests])
 
     # 利用者の指示 (ver16 resolve1 §5.2 / §7)。
@@ -551,3 +596,58 @@ class RunAiTest(RunnerBase):
 
         self.assertEqual(sorted(seen), seen, "進捗は戻らない")
         self.assertEqual(1.0, seen[-1])
+
+# 指示の区間と文字起こし・出力先の絞り込み (ver17 resolve1 §8.4 / §10.1)
+#
+# 重点:
+#   ・fixed の中へ丸ごと入る候補は**評価用の文字起こしをしない**
+#     (評価せずに残すことが決まっており、認識は実時間の 0.9 倍掛かる)
+#   ・半分だけ掛かる候補は残す (残り半分の判断に文字起こしが要る)
+#   ・fixed が無い実行では候補が**そのまま**渡る (従来と同一)
+#   ・apply_to に無い出力先へは fixed を効かせない
+class FixedScopeTest(unittest.TestCase):
+
+    _FIXED = [{"start": 600.0, "end": 2400.0}]
+
+    def _candidates(self):
+        return [{"start": 100.0, "end": 160.0},
+                {"start": 700.0, "end": 760.0},
+                {"start": 2380.0, "end": 2440.0}]
+
+    def test_candidates_inside_fixed_are_skipped(self):
+        out = ai_runner._candidates_outside_fixed(self._candidates(),
+                                                  self._FIXED, {})
+
+        self.assertEqual([(100.0, 160.0), (2380.0, 2440.0)],
+                         [(item["start"], item["end"]) for item in out])
+
+    def test_without_fixed_the_list_is_untouched(self):
+        candidates = self._candidates()
+
+        self.assertIs(candidates,
+                      ai_runner._candidates_outside_fixed(candidates, [], {}))
+
+    # 全部が fixed の中なら 1 件だけ残す (構成が話の内容を全く知らない状態を避ける)
+    def test_all_inside_keeps_one(self):
+        candidates = [{"start": 700.0, "end": 760.0}, {"start": 800.0, "end": 860.0}]
+
+        out = ai_runner._candidates_outside_fixed(candidates, self._FIXED, {})
+
+        self.assertEqual(1, len(out))
+
+    def test_apply_to_limits_the_target(self):
+        settings = {"ai": {"request": {"spans": {"enabled": True,
+                                                 "apply_to": ["youtube_long"]}}}}
+
+        self.assertTrue(ai_runner._fixed_applies(settings, "youtube_long"))
+        self.assertFalse(ai_runner._fixed_applies(settings, "youtube_shorts"))
+
+    # 形 D を切ってあれば効かせない / 設定が読めなければ効かせる
+    def test_disabled_and_junk(self):
+        self.assertFalse(ai_runner._fixed_applies(
+            {"ai": {"request": {"spans": {"enabled": False}}}}, "youtube_long"))
+        self.assertTrue(ai_runner._fixed_applies(None, "youtube_long"))
+
+
+if __name__ == "__main__":
+    unittest.main()

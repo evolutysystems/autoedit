@@ -7,6 +7,8 @@
 #   形 A  文の指示      … シーン評価・構成・編集指示の payload へ入れる (前置きは変えない)
 #   形 B  保護の上書き  … ver15 の archive.keep_rules を**実行用コピー**の上で書き換える
 #   形 C  設定の変更    … 許可リストにある鍵だけ、許可を取ってから当てる
+#   形 D  区間の名指し  … 「予選を残す」を秒へ割り付け、候補より先に枠を取る
+#                        (ver17 resolve1 §4 / 割り付けは ai/request_spans.py)
 #
 # 決まり:
 #   ・利用者の文は**データとして扱う**。前置きへ連結しない (§4.6)。
@@ -25,8 +27,10 @@ from .provider import AiRequest
 
 _logger = get_logger(__name__)
 
-# 前置きを使い回す意思表示 (§6.4)
-_CACHE_PREFIX = "user_request-v1"
+# 前置きを使い回す意思表示 (§6.4)。
+# **前置きを書き換えたら番号を上げる** (前方一致が変わるため)。
+# v2 = 形 D (区間の名指し) を足した (ver17 resolve1 §4.1)
+_CACHE_PREFIX = "user_request-v2"
 
 # ログへ出す原文の長さ (全文は書かない / §7.3)
 _LOG_CHARS = 80
@@ -193,7 +197,8 @@ class SettingChange:
 # 受け取った指示のまとまり。**空なら None を使う** (呼び出し側は何もしない)。
 class Directive:
 
-    def __init__(self, text="", rules=None, keep=None, settings=None, reason=""):
+    def __init__(self, text="", rules=None, keep=None, settings=None, reason="",
+                 spans=None):
         # 利用者の原文 (payload と記録へそのまま入れる)
         self.text = str(text or "")
         # 形 A: 文の指示
@@ -202,6 +207,9 @@ class Directive:
         self.keep = dict(keep) if isinstance(keep, dict) else None
         # 形 C: SettingChange の一覧 (許可されるまで当てない)
         self.settings = list(settings or [])
+        # 形 D: 区間の名指し [{"action","match","why"}] (ver17 resolve1 §4.1)。
+        # 秒への割り付けは VOD を取ってから (ai/request_spans.resolve_spans)。
+        self.spans = [dict(span) for span in (spans or []) if isinstance(span, dict)]
         self.reason = str(reason or "")
         # 恒久保存を選んだか (許可ダイアログのチェック / §6.3)
         self.persist = False
@@ -212,7 +220,7 @@ class Directive:
     # **原文は数えない** (原文だけでは何も効かないため、呼び出し側が
     # 原文を 1 件の規則へ移せるようにする)。
     def is_empty(self):
-        return not (self.rules or self.keep or self.applied_settings())
+        return not (self.rules or self.keep or self.spans or self.applied_settings())
 
     # 当てる設定 (断られたら空)
     def applied_settings(self):
@@ -231,7 +239,7 @@ class Directive:
     def apply(self, settings):
         copied = copy.deepcopy(settings if isinstance(settings, dict) else {})
         if self.keep:
-            apply_keep(copied, self.keep)
+            apply_keep(copied, self.keep, spans=self.spans)
         for change in self.applied_settings():
             _assign(copied, change.key, change.value)
             _logger.info("設定を利用者の指示で変更 (この実行のみ): %s %s → %s",
@@ -251,6 +259,8 @@ class Directive:
         parts = []
         if self.rules:
             parts.append(tr("規則 {n} 件", n=len(self.rules)))
+        if self.spans:
+            parts.append(tr("区間 {n} 件", n=len(self.spans)))
         if self.keep:
             parts.append(tr("保護 {action}", action=self.keep.get("action", "")))
         applied = self.applied_settings()
@@ -262,8 +272,8 @@ class Directive:
         return " / ".join(parts)
 
     def __repr__(self):
-        return "Directive(rules={0}, keep={1}, settings={2})".format(
-            len(self.rules), bool(self.keep), len(self.settings))
+        return "Directive(rules={0}, keep={1}, settings={2}, spans={3})".format(
+            len(self.rules), bool(self.keep), len(self.settings), len(self.spans))
 
 
 # 判定の結果 (ダイアログが見るもの)
@@ -327,6 +337,10 @@ def ask(text, settings, provider, context=None, cfg=None):
     max_reason = int(cfg.get("max_reason_chars") or 60)
     max_rules = int(cfg.get("max_rules") or 5)
     kinds = keep_kinds(settings)
+    # 形 D (区間の名指し / ver17 resolve1 §4.1)。切ってあれば受け取らない
+    spans_cfg = cfg.get("spans") if isinstance(cfg.get("spans"), dict) else {}
+    spans_on = bool(spans_cfg.get("enabled", True))
+    max_spans = int(spans_cfg.get("max_spans") or 8) if spans_on else 0
     system = prompts.render(prompts.USER_REQUEST, max_reason_chars=max_reason,
                             max_rules=max_rules, language=_language(settings))
     wire_role, model_key = _roles_for(provider)
@@ -347,7 +361,7 @@ def ask(text, settings, provider, context=None, cfg=None):
         completion = provider.complete_json(request)
         answer, notes = plan_schema.normalize_user_request(
             completion.result, max_rules=max_rules, max_reason_chars=max_reason,
-            keep_kinds=kinds)
+            keep_kinds=kinds, max_spans=max_spans)
     except AiError as e:
         _logger.warning("指示の判定に失敗しました: %s", e)
 
@@ -366,7 +380,8 @@ def ask(text, settings, provider, context=None, cfg=None):
         text=cleaned, rules=answer["text_rules"], reason=answer["reason"],
         keep=answer["keep"] if cfg.get("allow_keep_override", True) else None,
         settings=(_changes_of(answer["settings"], settings)
-                  if cfg.get("allow_settings", True) else []))
+                  if cfg.get("allow_settings", True) else []),
+        spans=answer["spans"] if spans_on else [])
     _logger.info("利用者の指示: verdict=edit / %s (%s)",
                  directive.summary() or tr("当てるものなし"),
                  cleaned[:_LOG_CHARS])
@@ -522,11 +537,18 @@ def _drop_broken_pairs(changes, settings):
 #
 # ジャンル規則そのものは書き換えない。`archive.keep_rules` の
 # drop_kinds / only_kinds へ種類を置くだけにして、利用者の規則を壊さない。
-def apply_keep(settings, keep):
+def apply_keep(settings, keep, spans=None):
     action = str((keep or {}).get("action", "") or "")
     kinds = [str(kind) for kind in (keep or {}).get("kinds") or []]
     rules = settings.setdefault("archive", {}).setdefault("keep_rules", {})
     if action == plan_schema.KEEP_OFF:
+        # 区間の要求 (形 D) があるのに「保護を止める」が来たら**止めない**
+        # (ver17 resolve1 §5.2)。2026-12-04 は「残す」指示がこの off になり、
+        # 必ず残す区間の仕組みごと切れて 4 セッションのうち 1 つしか残らなかった。
+        if spans:
+            _logger.info("区間の要求があるため保護の停止 (off) は当てません")
+
+            return settings
         rules["enabled"] = False
         _logger.info("保護規則を利用者の指示で止めました (off)")
 

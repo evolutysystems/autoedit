@@ -233,6 +233,22 @@ class ProtectRangeTest(unittest.TestCase):
         self.assertEqual([], clip_writer._protect_for_media(
             [(120.0, 140.0)], 100.0, settings))
 
+    # 素材より後ろの保護区間は捨てる (素材の終わりを渡したとき / R4)。
+    # 渡さないと全クリップに「保護区間 1 件」が出て、どこで効いたのか読めない
+    # (docs/error/20261204/resolve.md R4)。
+    def test_after_the_material_is_dropped_when_the_end_is_known(self):
+        local = clip_writer._protect_for_media([(200.0, 260.0)], 100.0, _SETTINGS,
+                                               media_end_vod_sec=180.0)
+
+        self.assertEqual([], local)
+
+    # 一部でも重なっていれば残す (重なった分だけ無音カットを掛けない)
+    def test_partial_overlap_is_kept(self):
+        local = clip_writer._protect_for_media([(170.0, 260.0)], 100.0, _SETTINGS,
+                                               media_end_vod_sec=180.0)
+
+        self.assertEqual([(70.0, 160.0)], local)
+
     # 保護区間が無ければ空 (従来の経路)
     def test_without_protection_it_is_empty(self):
         self.assertEqual([], clip_writer._protect_for_media(None, 100.0, _SETTINGS))

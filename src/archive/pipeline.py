@@ -60,6 +60,13 @@ def scoring_mode(settings):
 # 0.2 → 0.45 (2026-11-29 の応急 / 理由は ai/config.MIN_KEPT_RATIO のコメント)。
 _MIN_KEPT_RATIO = 0.45
 
+# 候補の目標尺の決め方 (ver17 resolve1 §4.5 / §9)。
+#   remaining … 指示の区間を引いた残り枠で決める (既定)
+#   absolute  … 従来どおり完成尺の下限をそのまま割り戻す (切り戻し用)
+_TARGET_MODE_REMAINING = "remaining"
+_TARGET_MODE_ABSOLUTE = "absolute"
+_DEFAULT_TARGET_MODE = _TARGET_MODE_REMAINING
+
 
 # 保護区間を考えて残存率を上げる (ver15 resolve1 §7.3)
 #
@@ -102,7 +109,17 @@ def kept_ratio(cells):
 #   目標素材尺 = max(min_sec) ÷ 残存率 × headroom
 #
 # 0 を返したときは従来どおり top_n 件で打ち切る (経路 B と、尺指定が無い構成)。
-def candidate_target_sec(settings, kept=1.0):
+#
+# ver17: 利用者が名指しした区間 (fixed) は**出力へそのまま乗る**ため、
+# その分を目標から引く (`archive.scoring.target_mode = "remaining"` / §4.5)。
+#
+#   残り枠   = max(0, max(min_sec) - fixed の秒)
+#   目標素材尺 = 残り枠 ÷ 機械の残存率 × headroom
+#
+# fixed が 0 秒の実行では従来式と完全に一致する。
+# kept は保護で補正した残存率 (従来の引数)、machine_kept は補正前の生の値。
+# **換算に使うのは machine_kept** (補正後を使うと枠が実際より大きく見える / §4.5)。
+def candidate_target_sec(settings, kept=1.0, fixed_sec=0.0, machine_kept=None):
     ai = ((settings or {}).get("ai", {}) or {}) if isinstance(settings, dict) else {}
     plan = ai.get("plan", {}) or {}
     wanted = 0.0
@@ -121,21 +138,128 @@ def candidate_target_sec(settings, kept=1.0):
         headroom = float(scoring_cfg.get("target_headroom", _DEFAULT_TARGET_HEADROOM))
     except (TypeError, ValueError):
         headroom = _DEFAULT_TARGET_HEADROOM
+    mode = str(scoring_cfg.get("target_mode", _DEFAULT_TARGET_MODE)
+               or _DEFAULT_TARGET_MODE)
+    fixed = max(float(fixed_sec or 0.0), 0.0)
+    remaining = wanted
+    if mode == _TARGET_MODE_REMAINING and fixed > 0:
+        remaining = max(wanted - fixed, 0.0)
+        if remaining <= 0:
+            # 指示だけで完成尺に足りている = 機械の候補を 1 件も作らない。
+            # **top_n へは落とさない** (落とすと候補が 10 件湧いて指示が埋もれる)
+            _logger.info("候補の目標尺: 0s (指示の区間 %.0fs で完成尺 %.0fs を満たす)",
+                         fixed, wanted)
 
-    return wanted / max(min(float(kept or 1.0), 1.0), _MIN_KEPT_RATIO) \
+            return 0.0
+        _logger.info("候補の目標尺は残り枠で決めます: 完成尺 %.0fs - 指示 %.0fs = %.0fs",
+                     wanted, fixed, remaining)
+    ratio = machine_kept if machine_kept is not None else kept
+
+    return remaining / max(min(float(ratio or 1.0), 1.0), _MIN_KEPT_RATIO) \
         * max(headroom, 1.0)
 
 
+# 形 D (区間の名指し) の設定 (ver17 resolve1 §9)
+def _spans_cfg(settings):
+    ai = ((settings or {}).get("ai", {}) or {}) if isinstance(settings, dict) else {}
+    request = ai.get("request", {}) or {}
+    cfg = request.get("spans", {}) or {}
+
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _total_of(ranges):
+    return sum(max(float(item.get("end", 0.0)) - float(item.get("start", 0.0)), 0.0)
+               for item in ranges or [])
+
+
+# 素材の地図 (ver17 resolve1 §3)。
+#
+# **章 (chapters) があれば章が正**で、無ければ全長 1 区間になる (§3.4)。
+# ジャンルの時間割はすでに章から組まれているため、それをそのまま地図として使う。
+# AI の場面区切り (段階 2 の segments) はここへ合流させる口を用意しておく。
+def _material_map(genre_spans, segments=None, duration_sec=0.0):
+    pieces = []
+    for span in genre_spans or []:
+        label = str(span.get("game", "") or "")
+        pieces.append({"start": float(span.get("start", 0.0)),
+                       "end": float(span.get("end", 0.0)),
+                       "label": label,
+                       "kind": str(span.get("genre", "") or "")})
+    # AI の区切りは章の中を割るために使う (章と重なっても捨てない / §3.4)。
+    for piece in segments or []:
+        try:
+            start, end = float(piece.get("start", 0.0)), float(piece.get("end", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if end <= start:
+            continue
+        pieces.append({"start": start, "end": end,
+                       "label": str(piece.get("label", "") or ""),
+                       "kind": str(piece.get("kind", "") or "")})
+    duration = float(duration_sec or 0.0)
+    if not pieces and duration > 0:
+        pieces.append({"start": 0.0, "end": duration, "label": "", "kind": ""})
+
+    return pieces
+
+
+# 利用者が名指しした区間を秒へ割り付ける (ver17 resolve1 §4.2 / §4.3)。
+#
+# **ここで AI は呼ばない。** 文字の一致だけで当て、当たらなかった語は missing で返す
+# (AI へ聞くのは画面側の仕事 = 1 回だけ / §4.2 の 2 段目)。
+# 指示が無い・設定で切ってあるときは空の結果を返し、以降は従来と完全に同一になる。
+def _resolve_request_spans(spans, settings, genre_spans, duration, resolved=None,
+                           segments=None):
+    empty = {"fixed": [], "banned": [], "prefer": [], "missing": []}
+    cfg = _spans_cfg(settings)
+    if not spans or not cfg.get("enabled", True):
+        return empty
+    # archive/ は ai/ を import しない規約のため、ここだけ遅延 import する
+    # (ai/request_spans.py は Qt も通信も持たない純粋な突き合わせである)。
+    try:
+        from ..ai import request_spans as request_spans_module
+    except Exception as e:  # noqa: BLE001 (割り付けの失敗で採点を止めない)
+        _logger.warning("区間の指示を割り付けられませんでした: %s", e)
+
+        return empty
+    pieces = _material_map(genre_spans, segments, duration)
+    result = request_spans_module.resolve_spans(
+        spans, segments=pieces, duration_sec=duration,
+        aliases=cfg.get("aliases"), resolved=resolved)
+    fixed_sec = _total_of(result["fixed"])
+    _logger.info("指示の区間: %d 件 / 合計 %.0fs (素材の %.1f%%)%s",
+                 len(result["fixed"]), fixed_sec,
+                 fixed_sec / duration * 100.0 if duration > 0 else 0.0,
+                 "" if not result["missing"]
+                 else " / 見つからない語 {0}".format(
+                     "・".join(item["value"] for item in result["missing"])))
+    for item in result["fixed"]:
+        _logger.info("  指示: %.1f-%.1fs [%s] (%s)", item["start"], item["end"],
+                     item.get("label", ""), item.get("by", ""))
+    if result["banned"]:
+        _logger.info("指示で使わない区間: %d 件 / 合計 %.0fs",
+                     len(result["banned"]), _total_of(result["banned"]))
+
+    return result
+
+
 # スイープを回す。失敗しても採点は止めない (機械採点のまま続ける / resolve2.md §9)。
+# 戻り値: (山の一覧, 素材の地図)。
+# 山だけを返す従来の関数も受ける (地図は空になる / ver17 resolve1 §3)。
 def _run_scan(scan, input_path, settings, cells, comments, duration):
     if scan is None:
-        return []
+        return [], []
     try:
-        return list(scan(input_path, settings, cells, comments, duration) or [])
+        found = scan(input_path, settings, cells, comments, duration)
     except Exception as e:  # noqa: BLE001 (AI が落ちても既存の採点で続ける)
         _logger.warning("AI の採点スイープに失敗しました (機械採点で続けます): %s", e)
 
-        return []
+        return [], []
+    if isinstance(found, dict):
+        return list(found.get("moments") or []), list(found.get("segments") or [])
+
+    return list(found or []), []
 
 
 # ローカル動画を採点し TOP5 クリップ候補を返す
@@ -158,7 +282,8 @@ def _run_scan(scan, input_path, settings, cells, comments, duration):
 #           pipeline が ai/ を import せずに済む。
 # 戻り値: {"duration", "curve", "clips", "moments", "keeps", "category", "genre_spans"}
 def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
-            scan=None, meta=None, event_scan=None, classify=None):
+            scan=None, meta=None, event_scan=None, classify=None,
+            request_spans=None, resolved_spans=None):
     ffmpeg_cfg = settings.get("ffmpeg", {})
     ffmpeg_runner.ensure_available(ffmpeg_cfg)
 
@@ -183,7 +308,8 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
         _logger.warning("特徴が空のため採点できません")
         return {"duration": duration, "curve": [], "clips": [],
                 "audio_scan": audio_scan, "moments": [], "kept_ratio": 1.0,
-                "keeps": [], "category": {}, "genre_spans": []}
+                "keeps": [], "category": {}, "genre_spans": [], "segments": [],
+                "fixed": [], "fixed_missing": [], "fixed_prefer": []}
 
     # コメントをセルへ集計し、急増ボーナス(平均コメント数/分)を有効化する (R3 / resolve17 §4.4.1)。
     # コメント未取得なら comment_spike=False のまま = 従来どおり音声のみ採点で完走する。
@@ -213,7 +339,8 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
 
     # AI の採点スイープ (渡されたときだけ / resolve2.md §6)。
     # 失敗しても機械採点のまま続ける = AI が使えない日も従来どおり動く。
-    moments = _run_scan(scan, input_path, settings, cells, comments, duration)
+    moments, map_segments = _run_scan(scan, input_path, settings, cells, comments,
+                                      duration)
     if moments:
         # 山が取れたときだけ total を差し替える (resolve3.md §3.5)。
         mode = scoring_mode(settings)
@@ -240,21 +367,47 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
                      len(markers), len(forced),
                      marker_cfg["before_sec"], marker_cfg["after_sec"])
 
-    # カテゴリー由来の「必ず残す区間」(ver15 resolve1 §5 / §7)。
-    #
-    # **AI の採点が走った実行だけ**で作る (利用者の指示 2026-12-03 / §7.0)。
-    # scan is None = 機械採点 (方式 A) だけの実行であり、従来と完全に同一の結果にする。
     keep_cfg = config.keep_rules_config(settings)
     spans = category.genre_timeline(meta, duration, cfg=config.category_config(settings),
                                     classify=classify)
+
+    # 利用者が名指しした区間 [優先①] (ver17 resolve1 §4)。
+    #
+    # **カテゴリー規則 (②) と候補の積み上げ (③) より先に枠を取る。**
+    # 指示は編集の希望そのものであり、機械の点やジャンル規則より優先する
+    # (利用者の指示 2026-12-04)。
+    # 指示が無い実行では fixed が空になり、ここから下は従来と完全に同一。
+    fixed_result = _resolve_request_spans(request_spans, settings, spans, duration,
+                                          resolved=resolved_spans,
+                                          segments=map_segments)
+    fixed = fixed_result["fixed"]
+    fixed_sec = _total_of(fixed)
+
+    # カテゴリー由来の「必ず残す区間」[優先②] (ver15 resolve1 §5 / §7)。
+    #
+    # **AI の採点が走った実行だけ**で作る (利用者の指示 2026-12-03 / §7.0)。
+    # scan is None = 機械採点 (方式 A) だけの実行であり、従来と完全に同一の結果にする。
+    #
+    # 指示の区間の中では保護を作らない (ver17 §5.1)。もう残るため作る意味が無く、
+    # 総量の上限 (max_protect_ratio) を食うだけである。上限の母数も
+    # 「全長 - 指示の区間」にする (§5.3)。
+    exclude = fixed if keep_cfg.get("exclude_fixed", True) else []
     keeps = []
     if config.keep_rules_active(keep_cfg, ai_scanned=scan is not None):
         keeps = _detect_keeps(input_path, settings, keep_cfg, audio_scan, comments,
-                              duration, spans, event_scan)
+                              duration, spans, event_scan, exclude=exclude)
     elif meta:
         _logger.info("保護区間は作りません (適用条件 %s / AI 採点 %s)",
                      keep_cfg["apply_to"], scan is not None)
     forced = forced + keep_events.to_sections(keeps)
+    if fixed:
+        forced = forced + [{"start": item["start"], "end": item["end"],
+                            "label": item.get("label", ""), "kind": "fixed"}
+                           for item in fixed]
+        # **無音カットを掛けない区間として keeps へ合流させる** (§4.4 / §4.7)。
+        # 道を 1 本に保つ (clip_writer → silence_cutter まで既存の経路で運ぶ)。
+        if _spans_cfg(settings).get("protect_silence_cut", True):
+            keeps = keeps + keep_events.from_fixed(fixed)
 
     # イベント統合 + 候補の選択 (マーカー由来の強制区間は枠を消費しない)。
     #
@@ -265,10 +418,17 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
     if kept != machine_kept:
         _logger.info("残存率の補正: %.2f → %.2f (保護 %.1fs)",
                      machine_kept, kept, keep_events.protected_sec(keeps))
-    target_sec = candidate_target_sec(settings, kept)
+    # ③の目標尺は**残り枠**で決める (ver17 resolve1 §4.5)。
+    # 指示の区間は出力へそのまま乗るため、その分だけ機械の候補を減らす。
+    # 換算に使う残存率は**機械の生の値** (補正後を使うと枠が実際より大きく見える)。
+    target_sec = candidate_target_sec(settings, kept, fixed_sec=fixed_sec,
+                                      machine_kept=machine_kept)
     clips = scoring.select_top_events(
         curve, cfg["top_n"], cfg["clip_pad_sec"], duration, forced=forced,
-        target_total_sec=target_sec)
+        target_total_sec=target_sec,
+        # 指示の区間と「使わない」区間は機械に選ばせない (§4.5)
+        avoid=([(item["start"], item["end"]) for item in fixed]
+               + [(item["start"], item["end"]) for item in fixed_result["banned"]]))
     picked_sec = sum(max(float(c["end"]) - float(c["start"]), 0.0) for c in clips)
     if target_sec > 0:
         _logger.info(
@@ -294,6 +454,13 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
             # プロジェクトへ残すカテゴリーの控え / ジャンルの時間割 (§3.3 / §4.4)
             "category": category.to_project(meta, spans),
             "genre_spans": spans,
+            # 素材の地図 (ver17 resolve1 §3)。確認ダイアログが一覧を見せる
+            "segments": map_segments,
+            # 利用者が名指しした区間と、割り付けられなかった語 (ver17 resolve1 §4.3)。
+            # 画面は missing を確認ダイアログへ出し、実現度の計測が fixed を使う。
+            "fixed": fixed,
+            "fixed_missing": fixed_result["missing"],
+            "fixed_prefer": fixed_result["prefer"],
             # AI の山 (スイープを行わなければ空)。構成と後段の編集が使う
             "moments": moments,
             # 無音を除いて残る割合の見積り (resolve3.md §9)。
@@ -307,9 +474,9 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
 # D3 は D1 のリアクションをアンカーに呼ぶため、この順でなければならない。
 # **どの段が落ちても保護 0 件で続ける** (従来と同じ結果になるだけ)。
 def _detect_keeps(input_path, settings, keep_cfg, audio_scan, comments, duration,
-                  spans, event_scan):
+                  spans, event_scan, exclude=None):
     events = keep_events.detect(audio_scan, comments, duration, spans,
-                                cfg=keep_cfg)
+                                cfg=keep_cfg, exclude=exclude)
     if event_scan is not None:
         try:
             found = list(event_scan(input_path, spans, events, duration,
@@ -322,4 +489,5 @@ def _detect_keeps(input_path, settings, keep_cfg, audio_scan, comments, duration
     if not events:
         return []
 
-    return keep_events.to_protect_ranges(events, duration, cfg=keep_cfg)
+    return keep_events.to_protect_ranges(events, duration, cfg=keep_cfg,
+                                        exclude_sec=_total_of(exclude))

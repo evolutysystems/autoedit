@@ -15,6 +15,7 @@ import tempfile
 import unittest
 
 from src.ai import plan_schema as ps
+from src.ai import plan_validator
 from src.ai import reviewer, vision
 from src.ai import scene_finder as sf
 from src.ai.provider import AiCompletion, AiProvider
@@ -514,6 +515,69 @@ class VisionTest(unittest.TestCase):
                                         extract=self._extract(fail=True))
 
         self.assertEqual([], images)
+
+
+# 利用者が名指しした区間はレビューで削らない (ver17 resolve1 §7.3)
+#
+# レビューは良い指摘をするが、「40 分のセッションは長いので詰める」のような
+# 指摘は指示と正面から衝突する。**優先① を後段が書き換えない**ための歯止め。
+#   ・trim / drop は fixed と重なるシーンに対して当てない
+#   ・reorder は計画全体に掛かるため fixed があるときは当てない
+#   ・テロップの直し (edit_subtitle) は当てる (指示と衝突しない)
+#   ・fixed を渡さない従来の呼び出しは**結果が変わらない**
+class FixedProtectTest(unittest.TestCase):
+
+    _FIXED = [{"start": 100.0, "end": 120.0, "label": "予選"}]
+
+    def _apply(self, issue, fixed=None):
+        report = plan_validator.PlanReport()
+        plan, applied = reviewer.apply_issues(_plan(), [issue], _ENABLED,
+                                              report=report, fixed=fixed)
+
+        return plan, applied, report
+
+    def test_trim_on_a_fixed_scene_is_not_applied(self):
+        issue = _issue(op="trim", source_start=105.0, source_end=110.0)
+
+        plan, applied, report = self._apply(issue, self._FIXED)
+
+        self.assertEqual([], applied)
+        self.assertEqual(100.0, plan["scenes"][0]["source_start"])
+        self.assertTrue(any("fixed_protected" in note["detail"]
+                            for note in report.notes))
+
+    def test_drop_on_a_fixed_scene_is_not_applied(self):
+        plan, applied, _ = self._apply(_issue(op="drop"), self._FIXED)
+
+        self.assertEqual([], applied)
+        self.assertEqual(2, len(plan["scenes"]))
+
+    # 並べ替えは fixed があるときは一切当てない
+    def test_reorder_is_blocked_whenever_fixed_exists(self):
+        issue = _issue(op="reorder", order=["sc2", "sc1"])
+
+        _, applied, _ = self._apply(issue, [{"start": 2000.0, "end": 2100.0}])
+
+        self.assertEqual([], applied)
+
+    # fixed と重ならないシーンへの指摘は当てる
+    def test_other_scene_is_untouched(self):
+        issue = _issue(op="trim", scene_id="sc2", source_start=505.0,
+                       source_end=525.0)
+
+        plan, applied, _ = self._apply(issue, self._FIXED)
+
+        self.assertEqual(1, len(applied))
+        self.assertEqual(505.0, plan["scenes"][1]["source_start"])
+
+    # 従来の呼び出し (fixed なし) は結果が変わらない
+    def test_without_fixed_nothing_changes(self):
+        issue = _issue(op="trim", source_start=105.0, source_end=110.0)
+
+        plan, applied, _ = self._apply(issue)
+
+        self.assertEqual(1, len(applied))
+        self.assertEqual(105.0, plan["scenes"][0]["source_start"])
 
 
 if __name__ == "__main__":

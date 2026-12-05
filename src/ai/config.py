@@ -117,6 +117,15 @@ DEFAULT_AI = {
         },
         "variants": 1,
         "allow_reuse_scene": True,
+        # 保護区間を覆う側へシーンを広げるか (V16)。
+        # **既定 false** = 広げない (docs/error/20261204/resolve.md R1)。
+        # true で ver15 までの挙動へ戻る。
+        "cover_protect": False,
+        # 同じ区間になったシーンの畳み込み (V17 / 同 R2)。
+        # min_sec は「離れた位置の同一シーンを畳む尺の下限」。
+        # これより短い同一シーンは**意図的な使い回し**として残す。
+        "dedupe": {"enabled": True, "min_sec": 120, "eps_sec": 0.05,
+                   "overlap_ratio": 0.5},
     },
     "sounds": {"enabled": True, "presets": {}},
     "review": {
@@ -154,6 +163,11 @@ DEFAULT_AI = {
                        "surprise": 0.15, "clarity": 0.05, "shareability": 0.10,
                        "drop_risk": -0.25},
         },
+        # 素材の地図 (ver17 resolve1 §3)。
+        # **同じ呼び出しの応答へ同梱させる**ので費用は増えない (画像も payload も同じ)。
+        # 「予選を残して」のような場面の名指しを秒へ結び付けるために使う。
+        # enabled = false で地図を作らない (= 時刻で書かれた指示だけが効く)。
+        "map": {"enabled": True, "max_segments": 40, "min_segment_sec": 60},
     },
     # 映像イベント検出 (ver15 resolve1 §6.3)。
     # 採点スイープ (scan) の 30 秒間隔フレームでは「キルした瞬間」「クラッシュした瞬間」
@@ -184,6 +198,33 @@ DEFAULT_AI = {
         "allow_keep_override": True,
         # 判定に失敗したとき: ignore = 指示なしで続行 / stop = 実行を始めない
         "on_error": "ignore",
+        # 区間の名指し (形 D / ver17 resolve1 §9)。
+        # 「予選とスプリント決勝を残す」のように**場面を名指しした指示**を
+        # 秒へ割り付け、候補の積み上げより先に枠を取る。
+        # enabled = false で ver16 と完全に同じ動きへ戻る。
+        "spans": {
+            "enabled": True,
+            "max_spans": 8,
+            # 文字で当たらない語を AI へ 1 回だけ聞く (+1 コール)
+            "ask_ai": True,
+            # 見つからない / 尺を超えるときに確認を出す (§4.6)
+            "confirm": True,
+            # ask = 確認を出す / ignore = 黙って続ける / stop = 実行しない
+            "on_not_found": "ask",
+            # 全長に対する fixed の上限。超えたら確認を出す
+            "max_fixed_ratio": 0.8,
+            # 形 D を効かせるターゲット (§8.4)。短尺では枠に入らない
+            "apply_to": ["youtube_long"],
+            # **fixed へ無音カットを掛けない** (2026-12-04 の回答 / §4.7)
+            "protect_silence_cut": True,
+            # 名前を秒へ当てるときの別名表 (§4.2)。ゲームが増えるため設定で足せる
+            "aliases": {
+                "予選": ["qualifying", "qualify", "q1", "q2", "q3"],
+                "決勝": ["race", "final", "feature race"],
+                "スプリント": ["sprint"],
+                "フリー走行": ["practice", "free practice", "fp1", "fp2", "fp3"],
+            },
+        },
     },
     "event_scan": {
         "enabled": True,

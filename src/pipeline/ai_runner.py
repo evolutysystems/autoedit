@@ -18,19 +18,24 @@
 #
 # 素材は <プロジェクト名>.media へ置く (既存の規約 / project_io.media_dir_path)。
 # 一時フォルダへ置くと、保存したプロジェクトを開いたときに素材が無い。
+import copy
 import os
+import shutil
 import tempfile
 import time
 
 from ..ai import (context_builder, event_scan as ai_event_scan,
                   genre_classify as ai_genre_classify, plan_applier,
                   plan_schema, plan_validator, planner, profile as ai_profile,
-                  review_report, reviewer, scene_finder, scene_scanner)
+                  request_spans, review_report, reviewer, scene_finder,
+                  scene_scanner)
 from ..ai import config as ai_config
-from ..archive import clip_writer, config as archive_config, vod_rebase
+from ..archive import clip_writer, config as archive_config, features as archive_features
+from ..archive import vod_rebase
 from ..archive import pipeline as archive_pipeline
 from ..archive import timeline_builder as archive_timeline
-from ..exceptions import AiPlanError, AutoEditError, InputError, PipelineCancelled
+from ..exceptions import (AiPlanError, AutoEditError, DiskSpaceError, InputError,
+                          PipelineCancelled)
 from ..i18n import tr
 from ..modules import ffmpeg_runner, output_profile
 from ..timeline import crop, project_io, vertical_builder
@@ -65,6 +70,8 @@ class AiRunResult:
         self.vertical_path = str(vertical_path or "")
         # 適用に使った履歴 (画面へ渡すと AI の 1 手も Undo できる)
         self.stack = stack
+        # 指示の実現度 (ver17 resolve1 §11)。指示が無い実行では None
+        self.achievement = None
         # AI 版のスナップショット (§14.1 の <project>.ai-base.json)
         self.base_path = str(base_path or "")
         # レビューの読み物 (HTML)。PDF 化は gui/ai_report.py が行う (§12.6)
@@ -101,7 +108,8 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
              vod_source=None, vod_scan=None, stack=None, media_dir="",
              prepare=None, vertical=True, rebase_plan=None, vertical_build=None,
              report=None, curve=None, kept_ratio=1.0, comments=None,
-             keeps=None, category=None, vod_meta=None, request=None):
+             keeps=None, category=None, vod_meta=None, request=None,
+             media_cache=None, fixed=None):
     stage_timer.reset()
     started_at = time.monotonic()
     if not input_path or not os.path.exists(input_path):
@@ -125,7 +133,9 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
             # max_sec は出力尺なので素材尺へ割り戻して測る (resolve3.md §9)
             kept_ratio=kept_ratio,
             # 保護区間を部分的に切るシーンは覆う側へ広げる (ver15 resolve1 §7.4)
-            keeps=keeps)
+            keeps=keeps,
+            # 利用者が名指しした区間は落とさせない・縮めさせない (ver17 §7.3)
+            fixed=fixed)
     # 呼び出し側が記録を持っているなら (run_ai) そこへ足す。件数を分けて数えない。
     if report is None:
         report = checked
@@ -143,6 +153,11 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
         if hasattr(archive_config, "clip_pipeline_config") else {}
     clip_settings = clip_writer.build_clip_settings(settings, media_dir, clip_pipe)
     make = prepare if prepare is not None else clip_writer.prepare_one_clip
+    # VOD 全体で 1 回だけ測る値 (カット閾値・ラウドネス / F7・F9)。
+    # 経路 B は昔からこれを渡しており、経路 D だけが渡していなかったため
+    # `cut_db_scope` / `loudness_scope` = "vod" の設定が効かず、クリップごとに
+    # 測り直していた (docs/reduce/20261204_ai_waste.md §2-F)。
+    vod_analysis = _vod_analysis(input_path, settings, scenes, vod_scan, cancel_cb)
     prepared = []
     for position, scene in enumerate(scenes):
         _check_cancel(cancel_cb)
@@ -151,8 +166,18 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
                 * (position / max(len(scenes), 1)),
                 tr("素材を用意しています ({done}/{total})").format(
                     done=position + 1, total=len(scenes)))
+        # 同じ区間の素材は作り直さない (docs/error/20261204/resolve.md R3)。
+        # 同じプリセットの中 (同じ区間のシーンが 2 本) でも、プリセットをまたいでも
+        # 効く。切り出し・正規化・音量解析・文字起こしを丸ごと省ける。
+        key = _media_key(scene)
+        cached = media_cache.get(key) if isinstance(media_cache, dict) else None
+        if cached is not None:
+            reused = _reuse_prepared(cached, position, media_dir)
+            if reused is not None:
+                prepared.append(reused)
+                continue
         with stage_timer.timed("ai_prepare"):
-            prepared.append(make(
+            entry = make(
                 input_path, settings, clip_settings,
                 {"index": position, "start": scene["source_start"],
                  "end": scene["source_end"], "score": 0.0},
@@ -164,7 +189,12 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
                 # 保護区間 (ver15 resolve1 §7.2)。同じ理由で**あるときだけ**渡す
                 **({"protect_ranges": _protect_pairs(keeps)} if keeps else {}),
                 # 配信タイトル・カテゴリー (文字起こしの initial_prompt / §3.4)
-                **({"vod_meta": vod_meta} if vod_meta else {})))
+                **({"vod_meta": vod_meta} if vod_meta else {}),
+                # VOD 全体で測った値 (同じ理由で**取れたときだけ**渡す)
+                **({"vod_analysis": vod_analysis} if vod_analysis else {}))
+        prepared.append(entry)
+        if isinstance(media_cache, dict):
+            media_cache[key] = entry
     if not prepared:
         raise AiPlanError(tr("EditPlan に使えるシーンがありません。"))
 
@@ -174,7 +204,9 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
     with stage_timer.timed("ai_build"):
         timeline = archive_timeline.build_archive_timeline(
             prepared, clip_settings, source_path=input_path, curve=curve,
-            vod_source=vod_source, vod_analysis=vod_scan, category=category,
+            # 保存するのは analyze_vod の戻り値 ({"cut_db","measured"})。
+            # 生の全長 1 パス解析 (vod_scan) とは形が違う (timeline_builder §4.4)。
+            vod_source=vod_source, vod_analysis=vod_analysis, category=category,
             # 利用者が実行前に入力した指示 (ver16 resolve1 §7.1)
             request=request)
 
@@ -439,9 +471,15 @@ def run_ai(input_path, settings, provider=None, targets=None, analysis=None,
         # transcribe を渡すと文字起こしの工程ごと差し替える (テストと別経路のため)。
         transcriber = (transcribe if transcribe is not None
                        else context_builder.transcribe_candidates)
+        # 指示で必ず残す区間 (fixed) は**評価用の文字起こしをしない**
+        # (ver17 resolve1 §10.1 の 1)。評価せずに残すことが決まっており、
+        # 48 分の fixed を認識すると**それだけで 43 分**掛かる (0.9 × 実時間)。
+        # 書き出し段では保護区間として丸ごと残るため、内容は失われない。
+        wanted = _candidates_outside_fixed(bundle.candidates,
+                                           analysis.get("fixed"), settings)
         with stage_timer.timed("ai_transcribe"):
             bundle.transcript = transcriber(
-                input_path, settings, bundle.candidates, workdir,
+                input_path, settings, wanted, workdir,
                 duration_sec=duration,
                 progress_cb=lambda ratio, done, total: _notify(
                     progress_cb, 0.42 + ratio * 0.18,
@@ -463,6 +501,10 @@ def run_ai(input_path, settings, provider=None, targets=None, analysis=None,
             cancel_cb=cancel_cb)
 
     # ④⑤ ターゲットごとに構成 → 編集指示 → プロジェクト (§8.1 / §11.2)
+    #
+    # 素材キャッシュはプリセットのループの**外**に置く (R3)。
+    # 3 プリセットが同じ区間を選んだとき、2 本目以降はコピーで済む。
+    media_cache = {}
     runs = []
     for position, target in enumerate(chosen):
         _check_cancel(cancel_cb)
@@ -484,7 +526,11 @@ def run_ai(input_path, settings, provider=None, targets=None, analysis=None,
             checked = reviewer.review(
                 plan, bundle, ranked, provider, settings, target,
                 input_path=input_path, workdir=tempfile.gettempdir(),
-                report=report, cancel_cb=cancel_cb)
+                report=report, cancel_cb=cancel_cb,
+                # 利用者が名指しした区間への trim / drop / reorder は採用しない
+                # (優先① / ver17 resolve1 §7.3)。出力先が apply_to の外なら参考扱い
+                fixed=(analysis.get("fixed") or []
+                       if _fixed_applies(settings, target) else []))
         plan = checked.plan
 
         run = run_plan(
@@ -500,9 +546,20 @@ def run_ai(input_path, settings, provider=None, targets=None, analysis=None,
             category=analysis.get("category") or {},
             vod_meta=_vod_meta(meta, source, analysis),
             # 利用者の指示 (プロジェクトへ控える / ver16 resolve1 §7.1)
-            request=request)
+            request=request,
+            # 採点で測った全長 1 パス解析 (F7 / F9 を経路 D でも効かせる)
+            vod_scan=analysis.get("audio_scan"),
+            # 利用者が名指しした区間 (優先① / ver17 resolve1 §7.3)。
+            # 出力先が apply_to の外なら参考扱いなので渡さない (§8.4)
+            fixed=(analysis.get("fixed") or []
+                   if _fixed_applies(settings, target) else []),
+            # 同じ区間の素材を作り直さない (R3)
+            media_cache=media_cache)
         run.review = checked
-        _write_report(run, plan, bundle, ranked, checked, settings)
+        # 指示の実現度 (ver17 resolve1 §11)。ログ・plan.json・読み物の 3 か所へ
+        _record_achievement(run, plan, analysis, request, report, settings, target)
+        _write_report(run, plan, bundle, ranked, checked, settings,
+                      analysis=analysis)
         runs.append(run)
 
     if not runs:
@@ -534,6 +591,193 @@ def _vod_meta(meta, source, analysis):
 # (判定の順序を持っているのは category 側であり、鍵もあちらで見る)。
 def classify_runner(settings, provider):
     return ai_genre_classify.classifier(settings, provider)
+
+
+# 素材キャッシュの鍵 (docs/error/20261204/resolve.md R3)。
+#
+# **要求した区間**で引く (実測した切り出し原点ではない)。0.1 秒へ丸めるのは
+# plan の時刻が小数 1 桁で来るためで、それ以上の精度で分けても当たらない。
+def _media_key(scene):
+    return (round(float(scene["source_start"]), 1), round(float(scene["source_end"]), 1))
+
+
+# 同じ区間の素材を作り直さず、ファイルを複製して prepared を使い回す (同 R3)。
+#
+# **参照の共有はしない。** 保存したプロジェクトは素材が隣に無いと開けないため
+# (project_io.media_dir_path の規約)、新しいプリセットの .media へコピーする。
+# コピーは数十 MB で一瞬であり、省けるのは切り出し・正規化・音量解析・文字起こし。
+# 複製できなければ None を返し、呼び出し側は普通に作り直す (安全側)。
+def _reuse_prepared(cached, index, media_dir):
+    try:
+        entry = copy.deepcopy(cached)
+    except Exception as e:  # noqa: BLE001 (使い回しの失敗で経路を止めない)
+        _logger.info("素材の使い回しをやめ、作り直します: %s", e)
+
+        return None
+    entry["index"] = index
+    target_dir = os.path.join(media_dir, "clip{0}".format(index))
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+        for key in ("normalized_path", "prepared_path"):
+            source = str(cached.get(key) or "")
+            if not source or not os.path.isfile(source):
+                entry[key] = source
+                continue
+            destination = os.path.join(target_dir, os.path.basename(source))
+            if os.path.abspath(source) != os.path.abspath(destination):
+                shutil.copy2(source, destination)
+            entry[key] = destination
+    except OSError as e:
+        _logger.info("素材を複製できなかったため作り直します: %s", e)
+
+        return None
+    _logger.info("clip%d は %.1f-%.1fs の素材を使い回しました (切り出しと文字起こしを省略)",
+                 index, float(entry.get("start", 0.0)), float(entry.get("end", 0.0)))
+
+    return entry
+
+
+# VOD 全体で 1 回だけ測る値を返す (F7 / F9 / docs/reduce/20261204_ai_waste.md §2-F)。
+#
+# scan (採点で測った全長 1 パス解析) は**測定条件が今の設定と一致するときだけ**使う。
+# cut_db_scope / loudness_scope が "per_clip" なら analyze_vod は何もしない。
+# 失敗しても None を返し、クリップごとの測定へ落ちる (従来の挙動)。
+def _vod_analysis(input_path, settings, scenes, vod_scan, cancel_cb=None):
+    used = [{"start": float(scene["source_start"]), "end": float(scene["source_end"])}
+            for scene in scenes
+            if float(scene["source_end"]) > float(scene["source_start"])]
+    scan = None
+    if vod_scan is not None:
+        if archive_features.scan_matches(vod_scan, settings):
+            scan = vod_scan
+        else:
+            _logger.info("採点時の音声解析は測定条件が違うため使いません (測り直します)")
+    try:
+        result = clip_writer.analyze_vod(input_path, settings, used=used, scan=scan,
+                                         cancel_cb=cancel_cb)
+    except (PipelineCancelled, DiskSpaceError):
+        raise
+    except Exception:  # noqa: BLE001 (測れなくてもクリップ単位で続ける)
+        _logger.exception("VOD 全体の解析に失敗 → クリップごとの測定で続けます")
+
+        return None
+    # どちらも測っていない (スコープが per_clip) なら渡さない = 従来と同一
+    if not result or (result.get("cut_db") is None and not result.get("measured")):
+        return None
+
+    return result
+
+
+# 指示で必ず残す区間と**完全に重なる候補**を文字起こしの対象から外す
+# (ver17 resolve1 §10.1)。
+#
+# 外すのは「どう編集するか決める必要が無い」候補だけである。fixed に半分だけ
+# 掛かる候補は残す (残り半分の判断に文字起こしが要る)。
+# 設定で地図ごと切ってあるときや fixed が無い実行では**何も変わらない**。
+def _candidates_outside_fixed(candidates, fixed, settings):
+    ranges = []
+    for item in (fixed or []):
+        low = float(item.get("start", 0.0) or 0.0)
+        high = float(item.get("end", 0.0) or 0.0)
+        if high > low:
+            ranges.append((low, high))
+    if not ranges:
+        return candidates
+    kept = []
+    skipped = 0.0
+    for item in candidates or []:
+        start = float(item.get("start", 0.0) or 0.0)
+        end = float(item.get("end", 0.0) or 0.0)
+        inside = any(low - 0.05 <= start and end <= high + 0.05
+                     for low, high in ranges)
+        if inside:
+            skipped += max(end - start, 0.0)
+            continue
+        kept.append(item)
+    if skipped > 0:
+        _logger.info("指示の区間に入る候補 %.0fs は文字起こししません"
+                     " (評価せずに残すため / 認識 約%.0f 分の節約)",
+                     skipped, skipped * 0.9 / 60.0)
+    # 全部が fixed の中なら 1 件だけ残す (文字起こしが 0 件でも動くが、
+    # 構成が「何を話しているか」を全く知らない状態は避ける)。
+    if not kept and candidates:
+        kept = [candidates[0]]
+
+    return kept
+
+
+# 指示の実現度を数えて残す (ver17 resolve1 §11)。
+#
+# **1 本ごとに 6 つの数**をログ 1 行と `<project>.plan.json` の generated.request へ。
+# 「この指示がどれくらい実現できているかでソフトの価値が決まる」(利用者 2026-12-04)
+# ため、後から比べられる形で残す。指示が無い実行では何もしない。
+def _record_achievement(run, plan, analysis, request, report, settings, target):
+    fixed = list((analysis or {}).get("fixed") or [])
+    spans = list(getattr(request, "spans", None) or [])
+    if not fixed and not spans:
+        return
+    notes = report.notes if report is not None else []
+    restored = sum(1 for item in notes
+                   if "fixed" in str(item.get("where", ""))
+                   or "fixed" in str(item.get("detail", "")))
+    scenes = (plan or {}).get("scenes") or []
+    stats = request_spans.achievement(spans=spans, fixed=fixed, scenes=scenes,
+                                      output=_timeline_ranges(run),
+                                      restored=restored)
+    stats["target"] = str(target or "")
+    _logger.info("%s", request_spans.achievement_line(stats))
+    try:
+        saved = plan_schema.load(run.plan_path)
+        saved.setdefault("generated", {})["request"] = stats
+        plan_schema.save(saved, run.plan_path)
+    except Exception as e:  # noqa: BLE001 (記録の失敗で経路を止めない)
+        _logger.debug("指示の実現度を plan.json へ残せませんでした: %s", e)
+    run.achievement = stats
+
+
+# 出力に乗った区間を **VOD の秒**で返す (ver17 resolve1 §11 の ④)。
+#
+# 下ごしらえの結果 (prepared) から数える。`keep_segments` は無音カット後に
+# 残る区間 (素材内の秒) なので、`media_vod_start` を足して VOD の秒へ戻す。
+# 指示の区間には無音カットを掛けないため (§4.7)、そこは丸ごと残っている。
+# 取れなければ None を返し、呼び出し側は構成のシーンで数える。
+def _timeline_ranges(run):
+    prepared = list(getattr(run, "prepared", None) or [])
+    if not prepared:
+        return None
+    out = []
+    for entry in prepared:
+        if not isinstance(entry, dict):
+            continue
+        origin = float(entry.get("media_vod_start", entry.get("start", 0.0)) or 0.0)
+        kept = entry.get("keep_segments") or []
+        if kept:
+            for start, end in kept:
+                if float(end) > float(start):
+                    out.append((origin + float(start), origin + float(end)))
+            continue
+        start = float(entry.get("start", 0.0) or 0.0)
+        end = float(entry.get("end", 0.0) or 0.0)
+        if end > start:
+            out.append((start, end))
+
+    return out or None
+
+
+# 利用者が名指しした区間をこの出力先へ効かせるか (ver17 resolve1 §8.4)。
+#
+# fixed は横長の指示である。15〜60 秒のショートに 40 分の固定区間は入らないため、
+# `ai.request.spans.apply_to` (既定 ["youtube_long"]) の外では参考 (prefer) 扱いにする。
+def _fixed_applies(settings, target):
+    try:
+        cfg = ai_config.ai_config(settings)["request"]["spans"]
+    except Exception:  # noqa: BLE001 (設定が読めなくても経路は止めない)
+        return True
+    if not cfg.get("enabled", True):
+        return False
+    apply_to = [str(name) for name in (cfg.get("apply_to") or [])]
+
+    return not apply_to or target in apply_to
 
 
 # 保護区間を (start, end) の対の一覧へ直す (ver15 resolve1 §7.2)。
@@ -585,13 +829,20 @@ def _scan_runner(settings, provider, cancel_cb=None):
 
     def run(input_path, scoring_settings, cells, comments, duration):
         # 作業フォルダはここで作って片づける (フレームは送信後に消える)。
+        segments = []
         with tempfile.TemporaryDirectory(prefix="ai_scan_",
                                          ignore_cleanup_errors=True) as workdir:
             found = scene_scanner.scan(
                 input_path, settings, provider, cells=cells, comments=comments,
-                duration_sec=duration, workdir=workdir, cancel_cb=cancel_cb)
+                duration_sec=duration, workdir=workdir, cancel_cb=cancel_cb,
+                # 素材の地図 (ver17 resolve1 §3)。同じ応答から読むので費用は増えない
+                segments_out=segments)
 
-        return [moment.as_dict() for moment in found]
+        # 山と地図を 1 つの辞書で返す (pipeline._run_scan が両方を受ける)。
+        # 一覧だけを返す従来の関数も受けられるようにしてあるため、
+        # 差し替えた scan を渡す呼び出し (テスト) は変えなくてよい。
+        return {"moments": [moment.as_dict() for moment in found],
+                "segments": segments}
 
     return run
 
@@ -610,7 +861,7 @@ def scan_runner(settings, provider, cancel_cb=None):
 # **レビューを回していなくても出す** (AI が何を考えて組んだかの記録になる / §12.6)。
 # ここでは HTML だけを書く。PDF 化は PySide6 を持つ gui/ai_report.py が行う
 # (pipeline から gui を import しないため / §4 の依存の向き)。
-def _write_report(run, plan, bundle, scenes, checked, settings):
+def _write_report(run, plan, bundle, scenes, checked, settings, analysis=None):
     cfg = ai_config.ai_config(settings)["report"]
     if not cfg.get("enabled", True):
         return ""
@@ -628,7 +879,13 @@ def _write_report(run, plan, bundle, scenes, checked, settings):
             keeps=getattr(bundle, "keeps", None) if bundle else None,
             category=getattr(bundle, "category", None) if bundle else None,
             # 利用者が実行前に入力した指示 (ver16 resolve1 §7.2)
-            request=getattr(bundle, "request", None) if bundle else None)
+            request=getattr(bundle, "request", None) if bundle else None,
+            # 指示の区間の扱いと実現度 (ver17 resolve1 §11)
+            fixed=(analysis or {}).get("fixed"),
+            missing=((analysis or {}).get("fixed_missing") or [])
+            + [dict(item, why="length")
+               for item in ((analysis or {}).get("fixed_prefer") or [])],
+            achievement=getattr(run, "achievement", None))
         run.report_html = html
         run.report_path = review_report.write_html(
             html, review_report.report_path_for(settings, run.project_path, "html"))

@@ -205,6 +205,15 @@ DEFAULT_KEEP_RULES = {
     "max_protect_sec": 180,
     # この隙間以内の保護区間は 1 つへ繋ぐ (重なりは隙間に関係なく繋ぐ)
     "merge_gap_sec": 5.0,
+    # 繋いだ結果が大きすぎるときに**警告だけ**出すしきい値
+    # (docs/error/20261204/resolve.md R4)。落としはしない。
+    # 2026-12-04 の Just Chatting では 1 本が 711.0s = 素材の 34.9% になり、
+    # そこへ 2 シーンが掛かって同じクリップが 2 本並んだ。
+    "warn_ratio": 0.25,
+    "warn_sec": 300,
+    # 指示の区間 (fixed) の中では保護を作らない (ver17 resolve1 §5.1)。
+    # false にすると従来どおり fixed の中にも保護が湧く (切り戻し用)。
+    "exclude_fixed": True,
     # 保護しない種類 / 保護する種類だけ (ver16 resolve1 §5.3)。
     # 利用者の指示 (「リアクションは残さなくていい」) を**実行用のコピーの上で**
     # 効かせるための入口である。ふだんは空で、ジャンル規則をそのまま使う。
@@ -304,6 +313,11 @@ def keep_rules_config(settings):
         "max_protect_ratio": _coerce_float(rules.get("max_protect_ratio"), 0.35),
         "max_protect_sec": _coerce_float(rules.get("max_protect_sec"), 180.0),
         "merge_gap_sec": _coerce_float(rules.get("merge_gap_sec"), 5.0),
+        # 指示の区間の中では保護を作らない (ver17 resolve1 §5.1)
+        "exclude_fixed": bool(rules.get("exclude_fixed", True)),
+        # 大きすぎる保護区間の警告 (R4 / 落とさない)
+        "warn_ratio": _coerce_float(rules.get("warn_ratio"), 0.25),
+        "warn_sec": _coerce_float(rules.get("warn_sec"), 300.0),
         # 種類の絞り込み (ver16 resolve1 §5.3)
         "drop_kinds": _kind_list(rules.get("drop_kinds")),
         "only_kinds": _kind_list(rules.get("only_kinds")),

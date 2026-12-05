@@ -290,6 +290,9 @@ def _copy_section(clip):
     # カテゴリー由来の保護区間 (ver15 resolve1 §7.1)。マーカーとは由来が違うため別に持つ
     copied["keep"] = bool(clip.get("keep"))
     copied["keep_labels"] = list(clip.get("keep_labels") or [])
+    # 利用者の指示で必ず残す区間 (ver17 resolve1 §4.4)。保護とも由来が違う
+    copied["fixed"] = bool(clip.get("fixed"))
+    copied["fixed_labels"] = list(clip.get("fixed_labels") or [])
     return copied
 
 
@@ -323,6 +326,12 @@ def _merge_time_sections(clips):
             for label in (c.get("keep_labels") or []):
                 if label not in cur["keep_labels"]:
                     cur["keep_labels"].append(label)
+            # 指示由来の印も同じ規約 (ver17 resolve1 §4.4)
+            cur["fixed"] = bool(cur.get("fixed")) or bool(c.get("fixed"))
+            cur.setdefault("fixed_labels", [])
+            for label in (c.get("fixed_labels") or []):
+                if label not in cur["fixed_labels"]:
+                    cur["fixed_labels"].append(label)
         else:
             merged.append(_copy_section(c))
     return merged
@@ -345,7 +354,7 @@ def _merge_time_sections(clips):
 #            top_n は使わない (件数ではなく尺で決める)。
 #            素材が尽きれば目標未満で終わる (無い物は選べない)。
 def select_top_events(scored, top_n, clip_pad_sec, duration, forced=None,
-                      target_total_sec=0.0):
+                      target_total_sec=0.0, avoid=None):
     # 同点は方式 A の点 (machine_total) で解く (resolve3 §3.2)。
     # ai_only では山に重ならない窓が**全て 0 点**になるため、ここが無いと
     # 残りの枠が時間順 (配信の冒頭から) で埋まってしまう。
@@ -355,6 +364,12 @@ def select_top_events(scored, top_n, clip_pad_sec, duration, forced=None,
                                     float(w.get("machine_total", 0.0) or 0.0)),
                      reverse=True)
     target = max(float(target_total_sec or 0.0), 0.0)
+    # 選ばせない区間 (ver17 resolve1 §4.5)。
+    #   ・利用者の指示で必ず残す区間 (fixed) … すでに枠を取っているため重ねない
+    #   ・利用者が「使わない」と言った区間 (banned)
+    # 従来の呼び出し (avoid を渡さない) では空になり、並びも結果も変わらない。
+    banned = [(max(float(a), 0.0), float(b)) for a, b in (avoid or [])
+              if float(b) > float(a)]
     chosen = []
     picked_sec = 0.0
     for w in ordered:
@@ -364,6 +379,8 @@ def select_top_events(scored, top_n, clip_pad_sec, duration, forced=None,
         elif len(chosen) >= top_n:
             break
         if any(_overlaps(w["start"], w["end"], c["start"], c["end"]) for c in chosen):
+            continue
+        if any(_overlaps(w["start"], w["end"], a, b) for a, b in banned):
             continue
         chosen.append(w)
         picked_sec += max(float(w["end"]) - float(w["start"]), 0.0)
@@ -391,17 +408,23 @@ def select_top_events(scored, top_n, clip_pad_sec, duration, forced=None,
         if fend <= fstart:
             continue
         best = best_window_for_range(scored, fstart, fend)
-        is_keep = str(f.get("kind", "") or "") == "keep"
+        kind = str(f.get("kind", "") or "")
+        is_keep = kind == "keep"
+        # kind="fixed" は利用者の指示で必ず残す区間 (ver17 resolve1 §4.4)。
+        # マーカーでも保護でもないため印を分ける (編集画面と実現度の計測が見る)。
+        is_fixed = kind == "fixed"
         labels = [f["label"]] if f.get("label") else []
         padded.append({
             "start": fstart, "end": fend,
             "total": round(float(best["total"]), 1) if best else 0.0,
             "emotion": float(best["emotion"]) if best else 0.0,
             "comment": float(best["comment"]) if best else 0.0,
-            "marker": not is_keep,
-            "labels": [] if is_keep else labels,
+            "marker": not (is_keep or is_fixed),
+            "labels": [] if (is_keep or is_fixed) else labels,
             "keep": is_keep,
             "keep_labels": labels if is_keep else [],
+            "fixed": is_fixed,
+            "fixed_labels": labels if is_fixed else [],
         })
     padded.sort(key=lambda w: w["start"])
 
@@ -423,5 +446,8 @@ def select_top_events(scored, top_n, clip_pad_sec, duration, forced=None,
             # カテゴリーの保護区間を含むか / その種類 (ver15 resolve1 §7.1)
             "keep": bool(m.get("keep")),
             "keep_labels": list(m.get("keep_labels") or []),
+            # 利用者の指示で必ず残す区間を含むか / その呼び名 (ver17 resolve1 §4.4)
+            "fixed": bool(m.get("fixed")),
+            "fixed_labels": list(m.get("fixed_labels") or []),
         })
     return clips
