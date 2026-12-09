@@ -189,6 +189,7 @@ class TutorialOverlay(QWidget):
         super().__init__(window)
         self._cfg = cfg
         self._hole = QRect()
+        self._allow_next = True
         self._padding = max(int(cfg.get("hole_padding_px", 8) or 0), 0)
         self._radius = max(int(cfg.get("hole_radius_px", 10) or 0), 0)
         self._margin = max(int(cfg.get("bubble_margin_px", 16) or 0), 0)
@@ -207,16 +208,23 @@ class TutorialOverlay(QWidget):
 
     # 段の中身と穴の位置を入れ替える
     # hole: 窓座標の矩形 (None なら穴を空けず、吹き出しだけ中央へ出す)
-    def set_step(self, step, index, total, hole):
-        self.set_text(step, index, total)
+    # allow_next: 「次へ」を押せるか。本人の操作を待つ段でも、もうその状態に
+    #             なっているときは押せるようにする (CoachRunner が決める)。
+    def set_step(self, step, index, total, hole, allow_next=None):
+        self.set_text(step, index, total, allow_next)
         self.set_hole(hole)
 
     # 吹き出しの中身だけを入れ替える (言語が変わったときの貼り替え / §5.4)。
     # 穴は動かさない (set_hole は毎回余白を足すため、同じ値を渡し直せない)。
-    def set_text(self, step, index, total):
+    def set_text(self, step, index, total, allow_next=None):
         last = index >= total
+        if allow_next is None:
+            allow_next = step.advance == chapters.ADVANCE_MANUAL
+        else:
+            allow_next = bool(allow_next)
+        self._allow_next = allow_next
         self.bubble.set_step(step.title(), step.body(), index, total,
-                             step.advance == chapters.ADVANCE_MANUAL, last, step.image)
+                             allow_next, last, step.image)
         self._relayout()
 
     # 穴の位置だけ入れ替える (窓が動いたとき / §5.3)
@@ -340,7 +348,8 @@ class CoachRunner(QObject):
         self._window = None
         self._active = False
         self._allow_next = True
-        self._signal = None
+        # 本人の操作を待つ段で繋いだシグナル (タブは 2 本繋ぐ)
+        self._signals = []
         self._asking_skip = False
         self._timer = QTimer(self)
         self._timer.setInterval(
@@ -547,19 +556,25 @@ class CoachRunner(QObject):
             self._overlay.next_requested.connect(self.advance)
             self._overlay.skip_requested.connect(self.skip)
         self._overlay.setGeometry(window.rect())
-        self._allow_next = step.advance == chapters.ADVANCE_MANUAL
-        self._overlay.set_step(step, self._index + 1, len(self._steps), hole)
+        # 本人に押してもらう段でも、**もうその状態になっている**なら「次へ」を出す
+        # (例: 案内したいタブが初めから開いている / 2026-12-09 の報告)。
+        # 押しても何も変わらないので、押すのを待つと先へ進めなくなる。
+        self._allow_next = (step.advance == chapters.ADVANCE_MANUAL
+                            or self._is_satisfied(step))
+        self._overlay.set_step(step, self._index + 1, len(self._steps), hole,
+                               allow_next=self._allow_next)
         self._overlay.show()
         self._overlay.raise_()
         self._overlay.setFocus()
-        if not self._allow_next:
+        # 「次へ」が出ていても、本人が操作したら進めるようにシグナルは繋ぐ
+        if step.advance != chapters.ADVANCE_MANUAL:
             self._connect_signal(step)
         self._timer.start()
 
     # 本人の操作を待つ段で、対象のシグナルへ繋ぐ (§5.4)
     def _connect_signal(self, step):
         names = (step.signal,) if step.signal else (
-            "clicked", "currentChanged", "activated", "toggled")
+            "clicked", "currentChanged", "tabBarClicked", "activated", "toggled")
         widget = registry.target(step.keys[0]) if step.keys else None
         if widget is None:
             return False
@@ -571,24 +586,59 @@ class CoachRunner(QObject):
                 signal.connect(self._on_signal)
             except (TypeError, RuntimeError):
                 continue
-            self._signal = signal
+            self._signals.append(signal)
+            # タブバーは 2 本つなぐ。currentChanged だけでは「いま開いているタブを
+            # 押した」ときに何も起きず、tabBarClicked だけでは押す以外の方法で
+            # 切り替えたときに気付けない (2026-12-09 の報告)。
+            if name not in ("currentChanged", "tabBarClicked"):
+                break
+        if self._signals:
             return True
         _logger.info("チュートリアル: 待てるシグナルがありません (%s)", step.keys[0])
         return False
 
     def _disconnect_signal(self):
-        if self._signal is None:
-            return
+        for signal in self._signals:
+            try:
+                signal.disconnect(self._on_signal)
+            except (TypeError, RuntimeError):
+                pass
+        self._signals = []
+
+    # その段が待っている状態に、もうなっているか (§5.4)
+    #
+    # いまはタブの段だけが対象。指しているタブが開いていれば満たしている。
+    def _is_satisfied(self, step):
+        if step.tab_index is None or not step.keys:
+            return False
+        widget = registry.target(step.keys[0])
+        if widget is None or not hasattr(widget, "currentIndex"):
+            return False
+        index = self._tab_index(widget, step)
+        if index is None:
+            return False
         try:
-            self._signal.disconnect(self._on_signal)
-        except (TypeError, RuntimeError):
-            pass
-        self._signal = None
+            return int(widget.currentIndex()) == index
+        except (TypeError, ValueError, RuntimeError):
+            return False
 
     # 待っていた操作が起きた。本来の処理 (タブ切り替え等) を先に通すため 1 周待つ。
+    #
+    # タブの段では、**指しているタブが開いたときだけ**進める。
+    # 別のタブへ切り替えただけで先へ行ってしまうと、案内と画面が食い違う。
     def _on_signal(self, *_args):
-        if self._active:
-            QTimer.singleShot(0, lambda: self.advance(force=True))
+        if not self._active:
+            return
+
+        def go():
+            if not self._active:
+                return
+            step = self._steps[self._index] if 0 <= self._index < len(self._steps) else None
+            if step is not None and step.tab_index is not None                     and not self._is_satisfied(step):
+                return
+            self.advance(force=True)
+
+        QTimer.singleShot(0, go)
 
     # 表示言語が変わったときに、出している段の文言を貼り替える (§5.4)
     #
@@ -599,7 +649,8 @@ class CoachRunner(QObject):
         if self._index < 0 or self._index >= len(self._steps):
             return
         step = self._steps[self._index]
-        self._overlay.set_text(step, self._index + 1, len(self._steps))
+        self._overlay.set_text(step, self._index + 1, len(self._steps),
+                               self._allow_next)
 
     # 対象の位置を測り直す (窓が動く・タブが変わる / §5.3)
     def _follow(self):

@@ -167,6 +167,51 @@ class CoachOverlayTest(unittest.TestCase):
         self.assertEqual(runner.index(), 1)
         self.assertTrue(runner._overlay.bubble.next_button.isEnabled())
 
+    # タブを押させる段: **もうそのタブが開いている**なら「次へ」で進める
+    # (2026-12-09 の報告。押しても何も変わらないので待ち続けてしまっていた)
+    def test_tab_step_already_open_can_advance(self):
+        from PySide6.QtWidgets import QTabWidget
+        tabs = QTabWidget(self.window)
+        tabs.addTab(QWidget(), "1 枚目")
+        tabs.addTab(QWidget(), "2 枚目")
+        tabs.setCurrentIndex(1)
+        tabs.show()
+        QApplication.processEvents()
+        registry.register("t.tab_bar", tabs.tabBar())
+        runner = self._start([
+            chapters.Step(keys=("t.tab_bar",), title=lambda: "タブ",
+                          body=lambda: "本文", tab_index=1,
+                          advance=chapters.ADVANCE_CLICK),
+            self._step("t.second"),
+        ])
+        self.assertTrue(runner._overlay.bubble.next_button.isEnabled())
+        runner.advance()
+        self.assertEqual(runner.index(), 1)
+
+    # タブを押させる段: **別のタブ**へ切り替えただけでは進まない
+    def test_tab_step_waits_for_the_right_tab(self):
+        from PySide6.QtWidgets import QTabWidget
+        tabs = QTabWidget(self.window)
+        tabs.addTab(QWidget(), "1 枚目")
+        tabs.addTab(QWidget(), "2 枚目")
+        tabs.addTab(QWidget(), "3 枚目")
+        tabs.show()
+        QApplication.processEvents()
+        registry.register("t.tab_bar", tabs.tabBar())
+        runner = self._start([
+            chapters.Step(keys=("t.tab_bar",), title=lambda: "タブ",
+                          body=lambda: "本文", tab_index=1,
+                          advance=chapters.ADVANCE_CLICK),
+            self._step("t.second"),
+        ])
+        self.assertFalse(runner._overlay.bubble.next_button.isEnabled())
+        tabs.setCurrentIndex(2)         # 関係ないタブ
+        QTest.qWait(50)
+        self.assertEqual(runner.index(), 0)
+        tabs.setCurrentIndex(1)         # 案内しているタブ
+        QTest.qWait(50)
+        self.assertEqual(runner.index(), 1)
+
     # スキップは確認を 1 回出し、「はい」なら以降は自動で出さない (§5.2 / Q7)
     def test_skip_marks_skipped(self):
         runner = self._start([self._step("t.first")])

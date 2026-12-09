@@ -270,7 +270,7 @@ class TutorialWizard(QDialog):
         layout.addStretch(1)
         layout.addWidget(self._paragraph(tr(
             "ログインしなくても編集と書き出しはできます。"
-            "その間はこの端末分のポイントを使います。\n"
+            "そのあいだはこの端末ぶんのポイントを使います。\n"
             "残高が足りないときは透かし入りの出力になり、書き出す前に確認が出ます。\n"
             "あとからログインする場所: メイン画面右上、または設定 → アカウント。"), note=True))
         return page
@@ -467,7 +467,7 @@ class TutorialWizard(QDialog):
         if self._points is None:
             self.twitch_button.setEnabled(False)
             self.login_state_label.setText(
-                tr("いまはログインできません。あとで設定 → アカウントから行えます。"))
+                tr("現在ログインできません。あとで設定 → アカウントから行えます。"))
             return
         if self._is_logged_in():
             self._show_logged_in()

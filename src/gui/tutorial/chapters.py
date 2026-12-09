@@ -144,8 +144,8 @@ _CLIP_STEPS = (
         keys=("clip.progress_bar", "clip.status_label"),
         title=lambda: tr("進み具合はここ"),
         body=lambda: tr(
-            "いまどの工程かと、その進み具合が出ます。\n"
-            "進捗が止まって見えても、くるくる回っているあいだは動いています。"
+            "今どの工程なのかと、その進み具合が出ます。\n"
+            "進捗が止まって見えても、クルクル回っているあいだは動いています。"
             "長い動画の文字起こしには時間がかかります。"),
     ),
     Step(
@@ -176,7 +176,7 @@ _ARCHIVE_STEPS = (
         body=lambda: tr(
             "配信アーカイブ (Twitch の VOD など) から見どころを探すときは、"
             "こちらのタブを使います。\n"
-            "タブを押して切り替えてください。"),
+            "まだ開いていなければ、タブを押して切り替えてください。"),
     ),
     Step(
         keys=("archive.mode_combo",),
@@ -268,14 +268,16 @@ _SETTINGS_STEPS = (
         body=lambda: tr(
             "一般は保存先と出力、字幕はテロップの見た目、縦動画・アーカイブ・ぼかしは"
             "それぞれの機能、アカウントはログインとポイントです。\n"
-            "いちばん右が、いま見ているチュートリアルです。"),
+            "一番右が、現在見ているチュートリアルです。"),
     ),
     Step(
         keys=("settings.tab_bar",),
         tab_index=1,
         advance=ADVANCE_CLICK,
         title=lambda: tr("テロップの見た目は「字幕」"),
-        body=lambda: tr("字幕タブを押して開いてください。"),
+        body=lambda: tr(
+            "テロップの色・フォント・位置は、すべて字幕タブに集まっています。\n"
+            "まだ開いていなければ、タブを押して開いてください。"),
     ),
     Step(
         keys=("settings.subtitle.color_edit", "settings.subtitle.sub_color_edit",
@@ -325,16 +327,15 @@ _TIMELINE_STEPS = (
         keys=("timeline.preview",),
         title=lambda: tr("上はプレビュー"),
         body=lambda: tr(
-            "いまの仕上がりがここに出ます。\n"
-            "テロップや画像は、この中をドラッグして置き場所を決められます。"),
+            "再生ヘッドが置かれている時点でのプレビューを表示しています。\n"
+            "テロップや画像は、プレビュー画面上をドラッグして置き場所を決められます。"),
     ),
     Step(
         keys=("timeline.view",),
         title=lambda: tr("下が Timeline"),
         body=lambda: tr(
-            "上から字幕 (S1…)、オーバーレイ (V2…)、本編 (V1)、音声 (A1)、効果音 (SE1…) "
-            "の順に並んでいます。\n"
-            "クリップはドラッグで動かせます。"),
+            "上から字幕 (S1…)、本編 (V1)、音声 (A1)、効果音 (SE1…) の順に並んでいます。\n"
+            "各ノードはドラッグで動かせます。"),
     ),
     Step(
         keys=("timeline.view",),
