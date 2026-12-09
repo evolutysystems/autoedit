@@ -3,19 +3,37 @@
 要望: `docs/request/ver15/request.md`
 作成: 2026-12-02 / 対象 v1.8.6 (main) / 調査対象: `src/` `tests/` `docs/`
 
-**実装状況 (2026-12-02)**: 利用者の指示により **S1 / S2 を実装した** (§15)。
-画面 (ウィザード・コーチマーク・設定タブ) は**まだ作っていない**。入れたのは土台だけで、
-**画面の見た目と挙動は一切変わっていない**。
+**実装状況 (2026-12-09)**: 利用者の指示により **S1 〜 S6 を実装した** (§15)。
 
 | 済 | 中身 |
 |---|---|
 | S1 | `setting.json` の `tutorial` 節 (§8) / 入れ子キーの補完 `_fill_tutorial_nested_defaults` (§2.3) / 保存の出口の守り `_keep_tutorial_state_from_file` + `save_tutorial_state` (§2.4 D3) / `src/gui/tutorial/state.py` (進行状態の純ロジック) / `tests/test_tutorial_state.py` (28 件) |
 | S2 | `src/gui/tutorial/registry.py` (部品の名前表) と、メイン画面・クリップ用タブ・アーカイブ用タブ・設定画面・Timeline 編集画面・切り抜き編集画面の `register_targets` (§3.1)。あわせて Timeline のズーム 3 ボタンと設定画面の「フォント追加」を属性にした (名前で指せるようにするため) |
+| S3 | `src/gui/tutorial/overlay.py` — コーチマーク本体 (`TutorialOverlay` = 暗転・穴・吹き出し / `CoachRunner` = 段送り・追従・スキップ・中断)。`tests/test_tutorial_overlay.py` (13 件) |
+| S4 | `src/gui/tutorial/chapters.py` — 章と段の定義 (Qt 非依存)。**C1 (クリップ用の使い方) の 5 段のみ**。`tests/test_tutorial_chapters.py` (12 件) と `src/i18n/catalog_en.py` の対訳 15 文言 |
+| S5 | `src/gui/tutorial/wizard.py` — 初回ウィザード W1〜W4 (§6)。`main_window._main()` の `start_if_first_run` / 章を続けて出す `overlay.start_sequence` / 設定画面の一般タブへ**プロジェクト保存先**の欄 (D1) と `save_directory_settings` (§6.3)。`tests/test_tutorial_wizard.py` (17 件) と対訳 36 文言 |
+
+| S6 | `src/gui/tutorial/settings_tab.py` — 設定画面の「チュートリアル」タブ (§7)。自動表示の切り替え / 章の一覧と「もう一度」「取り消す」/「最初からやり直す」/ ウィザードを開く。`tests/test_tutorial_settings_tab.py` (12 件) と対訳 14 文言 |
+
+**ここでアプリの挙動が変わる。**
+
+* **まっさらな `setting.json` で起動するとウィザードが出る** (`_offer_legacy_cleanup` の隣)。
+  更新で入った既存利用者には出ない (使った痕跡で判定する / Q3)。
+  最後まで見ると C1 (クリップ用) の案内へ続く。
+* **設定画面に「チュートリアル」タブが増えた** (アカウントの次)。初回でなくても
+  ここから章を出せる。`tutorial.enabled` が false ならタブごと出ない。
+* C2 / C3 は**まだ章が無いので飛ばされる** (S7 で足す)。C4 / C5 は予約されるが、
+  取り出す側 (各画面の `run_pending`) が S8 のためまだ出ない。
+
+S3 / S4 の通し確認は、本物の `MainWindow` をオフスクリーンで起こして C1 を 5 段とも
+走らせ、段ごとの穴・吹き出しの位置と画像を目視した (穴は対象 + 余白、吹き出しは
+下 → 上の順で収まった)。S5 は W1〜W4 を日本語と English で描かせて目視した
+(保存先の候補・空き容量の行・「はじめる」への変化を確認)。
 
 見た目は `docs/layout/tutorial_wizard.html` / `tutorial_coach.html` と、
-`settings_window.html` のチュートリアルタブに起こした (§13)。S3 以降はこれを見てからの指示で着手する。
+`settings_window.html` のチュートリアルタブに起こした (§13)。
 
-> **残りは設計までである。**画面に関わる実装は、利用者の指示を待つ (利用者の決まり)。
+> **S5 以降 (ウィザード・設定タブ・C2〜C5) は未着手である。**
 
 ---
 
@@ -346,6 +364,7 @@ src/gui/tutorial/
 * 対象の矩形 + 余白 (`hole_padding_px`) を角丸 (`hole_radius_px`) で**抜く**。縁を 2px 光らせる。
 * 吹き出し (`bubble_width_px` 既定 360) に **見出し / 本文 / `3 / 7` の進み / 「次へ」「スキップ」**。
   置き場は穴の下 → 入らなければ上 → 右 → 左の順に選び、窓の外へは出さない。
+  **最後の段だけ「次へ」を「完了」にする** (あと何回押すのか分からないまま終わらせない / S3)。
 * 見た目は `theme.mark_panel(strong=True)` / `mark_title` / `mark_note` / `mark_primary` を使う
   (ガラスモーフィズムの既存トークンに乗る。配色の切り替えは `theme.refresh_all_windows` で追随)。
 
@@ -362,13 +381,21 @@ mask = QRegion(窓全体) - QRegion(穴, 角丸) ... 吹き出しの矩形は ma
 * よって段 1 で「タブを押す」と言われたら**本当に押せる**。押したら `click` 条件で次へ進む。
 * 吹き出しの上だけはオーバーレイが受け取る (「次へ」「スキップ」を押せる)。
 * キー: `Enter` / `→` で次へ、`Esc` でスキップ (確認を 1 回出す)。`advance_keys` は設定。
+  キーは `QApplication` へ取り付けた `eventFilter` で拾う (穴の中の部品を押すと
+  フォーカスがそちらへ移るため、オーバーレイ自身の `keyPressEvent` だけでは足りない)。
+  ただし**文字を打っている最中は進めない** (`QLineEdit` / `QTextEdit` /
+  `QPlainTextEdit` / 数値欄 / 編集できる `QComboBox` にフォーカスがあるときは素通し)。
+  入力の確定の `Enter` を奪わないため (S3)。
+* 「本人の操作を待つ段」(`advance="click"`) では「次へ」もキーも効かない。
+  待っている操作そのものだけが段を進める (`CoachRunner.advance(force=True)`)。
 
 ### 5.3 対象の追従と例外
 
 | 事情 | ふるまい |
 |---|---|
 | 対象が registry に無い / `isVisible()` が偽 | その段を飛ばす (`_logger.info`)。章は続ける |
-| 対象が別タブにある | その段の `require_tab` を見て、合っていなければ飛ばす (C2 段 1 のように「押させる」段で切り替わる) |
+| 対象が別タブにある | `isVisible()` が偽になるため、上と同じ経路で飛ばす (`require_tab` は置かなかった / §5.4) |
+| 段の途中で対象が消えた (手でタブを切り替えた等) | 追従のたびに測り直しているので気付ける。その段を打ち切って**次の段へ送る** |
 | 窓が動く・大きさが変わる・タブが切り替わる | 親窓に `eventFilter` (Resize / Move) + `QTimer(follow_interval_ms 既定 200ms)` で矩形を測り直す |
 | 窓が閉じた | オーバーレイを破棄し、残りの段は**予約へ戻す** (次にその画面を開いたら続きから) |
 | 章の全段が飛ばされた | 章を完了にしない (未実施のまま。設定タブに「未」と出る) |
@@ -380,16 +407,25 @@ mask = QRegion(窓全体) - QRegion(穴, 角丸) ... 吹き出しの矩形は ma
 
 ```python
 Step(
-    key="clip.run_button",            # registry のキー ("" なら吹き出しだけ出す)
+    keys=("clip.run_button",),         # registry のキー (空なら吹き出しだけ出す)
     title=lambda: tr("実行する"),       # 文言は呼ぶたびに tr() する (言語切替に追随)
     body=lambda: tr("…"),
-    advance="manual",                  # manual / click / signal
-    signal="",                         # advance="signal" のときの属性名 (例 "opened")
-    require_tab="clip",                # その段を出す前提のタブ (任意)
+    advance="manual",                  # manual / click
+    signal="",                         # advance="click" で待つシグナル名 (空なら自動で探す)
+    tab_index=None,                    # 対象がタブバーのとき、穴を空けるタブの番号
     require=lambda s: True,            # 設定による出し分け (例: archive.enabled)
     image="",                          # 吹き出しへ添える図 (src/ 相対。既定は空 = 文字だけ / Q11)
 )
 ```
+
+**実装で変えた点 (2026-12-09 / S4)**
+
+| 設計 | 実装 | 理由 |
+|---|---|---|
+| `key=` 1 つ | `keys=` の並び | 設定画面の文字色 3 欄のように「横並びで 1 つの意味」を持つ場所があるため、**見つかったものをまとめた範囲**を 1 つの穴にする (§3.1 の登録コメントが前提にしていた形) |
+| `require_tab="clip"` | **置かない** | `registry.visible_target()` が `isVisible()` で判定するため、**別タブにある部品は自動的に「無い」扱い**になる。同じ判定を二重に書かない |
+| `advance` に `signal` | `manual` / `click` の 2 つ | 「画面が開いたら次へ」は予約 (§4.3 / `run_pending`) で表せる。`click` は対象の `clicked` → `currentChanged` → `activated` → `toggled` の順にシグナルを自動で探し、`signal=` で名指しもできる |
+| タブ 1 枚の指し方 | `tab_index` | `QTabWidget` はタブごとのウィジェットを持たないため、タブバー + 番号で 1 枚を指す (`tabRect`) |
 
 `image` は**器だけ用意する** (Q11: まずは文字だけで出す)。解決は既存の
 `help_dialog.resolve_image_path()` を使い回す (`src/` の外を指す指定は受け付けない。
@@ -437,6 +473,22 @@ Step(
 * `archive_work` の説明をこの段に入れる (§0.3 の表の 2 行目)。
   「取得した VOD の置き場で、プロジェクトの保存先ではない」「削除はアーカイブタブから」。
 
+**実装の補足 (2026-12-09 / S5)**
+
+* 保存は `settings_window.save_directory_settings(project_dir=, output_dir=, work_dir=)`
+  に閉じた。ファイルを読み直して**この 3 キーだけ**差し替える (`save_tutorial_state` と同じ作法)。
+  書いた値は手元の `settings` へも入れる (開いている画面が古い値を持たないように)。
+* 書くのは**この段を出るとき**である (「次へ」「戻る」「スキップ」「×」のどれでも)。
+  1 欄ごとに書かないのは、入力の途中の値を残さないため。
+* 「作れない」の判定は、**存在する一番近い親フォルダまで遡って書けるか**で見る
+  (`_looks_writable`)。ドライブごと無い指定だけが落ちるので、これから作るフォルダを
+  指定しても咎めない。
+* ウィザードを**閉じる経路はすべてスキップ扱い**にした (`×` と `Esc` を含む)。
+  `Esc` だけは確認を 1 回出す (`QDialog` の既定は確認なしに閉じるため受け止めている)。
+  「最後まで見た」= 「はじめる」を押したときだけで、ここだけが C1 の案内へ続く。
+* ログイン済みの状態で開いた場合は、ログインの 2 ボタンを出さずに「ログイン済み」を
+  表示する (すでに済んでいることを勧めない)。
+
 ---
 
 ## 7. 設定画面の「チュートリアル」タブ (`settings_tab.py`)
@@ -454,6 +506,32 @@ Step(
 | マニュアルへの導線 | **当面は置かない** (Q13)。`tutorial.manual_url` のキーだけ用意し、**空のあいだはリンクを出さない**。URL が決まったら値を入れるだけで 1 行出る作りにする |
 
 C3 段 6 でこのタブを指すため、`settings.tab.tutorial` を registry へ登録する。
+
+**実装の補足 (2026-12-09 / S6)**
+
+* タブを並べるのは `tutorial.enabled` が真のときだけ。偽なら `_build_tutorial_tab()` が
+  `None` を返し、**タブごと出ない** (「押しても何も起きない口」を残さない)。
+* 一覧に出すのは**実装済みの章だけ**である (`chapters.CHAPTERS` にあるもの)。
+  いまはウィザードの行 + C1 の 2 行。章を足せば行も増える (このファイルは変えなくてよい)。
+* 「自動で表示する」は切り替えた時点で `settings_window.save_tutorial_option()` が
+  `tutorial.auto_start` だけを書く。あわせて `_collect_settings()` が**タブの現在値**を
+  採るようにした。D3 の守りは `tutorial.state` だけが対象のため、これが無いと
+  設定画面の「保存」が開いた時点の古いチェックで上書きしてしまう。
+* 「もう一度」は、その章の窓 (`Chapter.window_key`) が**見えていれば即実行**、
+  無ければ予約して知らせる。即実行のときは**設定画面を先に閉じる**
+  (閉じないとコーチマークが設定画面の裏に隠れて操作できない)。
+  章の窓が設定画面自身 (C3) の場合は閉じない。
+* 予約中の章はボタンが「取り消す」になる (`state.disarm_chapter`)。
+* **注意 (この製品の従来からの作り)**: `load_settings()` は、設定ファイルに**無い**節を
+  `DEFAULT_SETTINGS` と**同じ辞書**のまま返す。そのため読み込んだ設定へ書き込むと、
+  その節が既定値ごと書き換わる (同じプロセスのあいだ)。`state.set_auto_start` /
+  ウィザードの `_save_paths` は手元の設定へも値を入れるため、ここに触れる。
+  実機では `setting.json` に `tutorial` 節があるので起きないが、
+  **単体テストでは既定値そのままの設定ファイルを置いてから読ませること**
+  (置かないと後続のテストまで巻き添えになる)。
+* `settings.tab.tutorial` には**タブのページ**を登録した。タブバーの 1 枚を指すには
+  タブ番号が要るが、この番号はぼかしタブの有無で動くため、段のデータに書けない。
+  C3 段 6 (S7) はこのページを指す。
 
 ---
 
@@ -512,7 +590,10 @@ C3 段 6 でこのタブを指すため、`settings.tab.tutorial` を registry �
 * 追加される文言は概算 **90 前後** (ウィザード 25 / C1〜C5 で 60 / 設定タブ 10)。
   `src/i18n/catalog_en.py` へ章ごとにまとめて足す。
   未訳は `tr()` が原文へ落ちる (`_logger.info` が出るだけ) ため、英語版が壊れることはない。
-* 文言の中で**キー名を書くときは記号で囲む** (`W` / `A` / `D` / `Delete`)。翻訳対象にしない。
+* 文言の中で**キー名を書くときは記号で囲む**。実装では**角括弧**にした
+  (`[W]` / `[A]` / `[D]` / `[Delete]`、拡張子も `[.mp4]`)。画面の文言は素のテキストで
+  (この製品は QLabel にリッチテキストを使っていない)、囲みが翻訳対象かどうかの
+  目印も兼ねる。対訳表では囲みごと原文のまま残す。
 * 言語切替中にオーバーレイが開いていたら、`i18n.subscribe()` で受けて貼り替える (§5.4)。
 
 ---
@@ -549,9 +630,10 @@ C3 段 6 でこのタブを指すため、`settings.tab.tutorial` を registry �
 
 ## 12. テスト
 
-### 12.1 unittest (`tests/test_tutorial_state.py` / `tests/test_tutorial_chapters.py`)
+### 12.1 unittest (`tests/test_tutorial_state.py` / `test_tutorial_chapters.py` / `test_tutorial_overlay.py`)
 
-Qt を起こさずに回せる範囲を全部回す。
+Qt を起こさずに回せる範囲を全部回す。オーバーレイだけは実物を見ないと確かめられない
+(穴とマスク) ため、`QT_QPA_PLATFORM=offscreen` で本当に出して測る。
 
 | 観点 | 期待 |
 |---|---|
@@ -562,6 +644,9 @@ Qt を起こさずに回せる範囲を全部回す。
 | `mark_done` / `arm` / `take_pending` | 予約は 1 回で取り出される。重複しない |
 | `chapters.steps_for` | `archive.enabled=false` で C2 が消える。`chapters.timeline=false` で C4 が消える |
 | `reset` | 3 つのフラグが初期へ戻る |
+| 段のキー (S4 で追加) | 段が指す registry キーが、画面側の `register_targets` に**実在する**こと (ソースを突き合わせる。食い違うと段が黙って飛ばされ、気付けないまま配布される) |
+| 穴とマスク (S3 で追加) | 穴 = 対象 + `hole_padding_px` / **穴の内側はマスクの外** (= クリックが下の部品へ届く) / 暗転側と吹き出しはマスクの内 |
+| 段送り (S3 で追加) | 対象が無い段は飛ばして章は続く / 全段飛ばしたら章を完了にしない / `click` の段は本物を押すまで進まない / スキップは確認が「はい」のときだけ書く / 窓を閉じたら予約へ戻る / オーバーレイは同時に 1 枚 |
 
 ### 12.2 手動チェックリスト (`docs/design/test_matrix.md` へ追記)
 
@@ -622,10 +707,10 @@ Qt を起こさずに回せる範囲を全部回す。
 ```
 S1 設定の土台      tutorial 節 + 入れ子補完 + save_settings の守り + state.py + unittest   ← 済
 S2 registry        各画面の register_targets (出し先だけ。見た目は何も変わらない)         ← 済
-S3 overlay         コーチマーク 1 枚 (穴・吹き出し・追従・スキップ)
-S4 chapters C1     クリップ用の章だけで通し確認 (設定タブの「もう一度」から起動)
-S5 wizard          W1〜W4 (ログイン・保存先・用途)
-S6 settings_tab    章一覧・やり直し・自動表示 ON/OFF
+S3 overlay         コーチマーク 1 枚 (穴・吹き出し・追従・スキップ)                       ← 済
+S4 chapters C1     クリップ用の章だけで通し確認                                            ← 済
+S5 wizard          W1〜W4 (ログイン・保存先・用途) + 一般タブのプロジェクト保存先 (D1)  ← 済
+S6 settings_tab    章一覧・やり直し・自動表示 ON/OFF                                     ← 済
 S7 chapters C2/C3  アーカイブ / 設定画面
 S8 chapters C4/C5  予約の仕掛け + Timeline / 切り抜き編集
 S9 i18n + 文書     catalog_en、docs/design/design.md への反映、howtouse.md に 1 節
@@ -633,6 +718,14 @@ S9 i18n + 文書     catalog_en、docs/design/design.md への反映、howtouse.
 
 S1〜S2 は画面の見た目を何も変えない (状態の土台と、部品を名前で引ける表を足すだけ) ため、
 見た目の決定を待たずに進められる。S3 以降は §13 の HTML を見てからの指示で着手する。
+
+S6 まで済んだ時点で、**初回起動ならウィザード → C1 の案内**、
+**設定画面の「チュートリアル」タブからはいつでも**章を出せる。
+残るのは章そのもの (S7 の C2 / C3、S8 の C4 / C5 と予約の取り出し) と、文書の反映 (S9)。
+
+`catalog_en` への対訳は S9 まで溜めず、
+**章を足すたびにその場で足す** (ソースの `tr()` を突き合わせる検査があり、
+溜めると落ちたままになる / `tests/test_i18n.py`)。
 
 ---
 

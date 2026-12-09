@@ -31,6 +31,7 @@ if __package__ is None or __package__ == "":
     from src.gui.timeline.timeline_editor_dialog import TimelineEditorDialog
     from src.gui.volume_threshold_dialog import VolumeThresholdDialog
     from src.gui.points_indicator import PointsIndicator, WatermarkConfirmBridge
+    from src.gui import tutorial
     from src.gui.tutorial import registry as tutorial_registry
     from src.gui.subscription_window import SubscriptionWindow
     from src.pipeline.pipeline_runner import (
@@ -91,6 +92,7 @@ else:
     from .file_drop_area import FileDropArea
     from .log_workers import LogFlushWorker
     from .points_indicator import PointsIndicator, WatermarkConfirmBridge
+    from . import tutorial
     from .tutorial import registry as tutorial_registry
     from .project_library_dialog import ProjectLibraryDialog
     from .project_resume_row import PROJECT_FILE_FILTER, confirm_project_kind
@@ -1799,6 +1801,13 @@ def _main():
     window.show()
     # 旧版が残した取得データの回収 (§6-6-6)。画面が出てから 1 度だけ尋ねる。
     _offer_legacy_cleanup(settings, window)
+    # 初回だけチュートリアル (ウィザード → 本物の画面への案内) を出す
+    # (ver15 resolve §4.3)。初回でなければ何もしない。更新で入った既存利用者にも
+    # 出さない (使った痕跡で判定する)。失敗しても起動は続ける。
+    try:
+        tutorial.start_if_first_run(settings, window)
+    except Exception:  # noqa: BLE001 (チュートリアルの失敗でアプリを止めない)
+        _logger.exception("チュートリアルを開始できませんでした")
     # 起動の記録 (セッション開始 + AppStart)。画面が出てから積む。
     telemetry.app_started(startup_ms=(time.monotonic() - started_at) * 1000.0)
     # 正常終了を記録する。ここを通らずに落ちた場合は、次回起動時に

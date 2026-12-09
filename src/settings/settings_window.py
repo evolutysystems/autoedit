@@ -2171,6 +2171,66 @@ def save_tutorial_state(state):
     return True
 
 
+# チュートリアルの設定を 1 つだけ setting.json へ書く (ver15 resolve §7)
+#
+# 設定タブの「自動で表示する」は、画面の「保存」を押さなくてもその場で効かせる。
+# 他の節を巻き戻さないよう、ファイルを読み直して該当キーだけ差し替える。
+# tutorial.state は save_tutorial_state の持ち場なので、ここでは触らせない。
+def save_tutorial_option(key, value):
+    name = str(key or "").strip()
+    if not name or name == "state":
+        return False
+    data = _read_settings_file()
+    if not isinstance(data, dict):
+        data = copy.deepcopy(DEFAULT_SETTINGS)
+    tutorial = data.get("tutorial")
+    if not isinstance(tutorial, dict):
+        tutorial = copy.deepcopy(DEFAULT_SETTINGS["tutorial"])
+        data["tutorial"] = tutorial
+    tutorial[name] = value
+    try:
+        _write_settings_file(data)
+    except OSError:
+        _logger.warning("チュートリアルの設定を保存できませんでした", exc_info=True)
+        return False
+    return True
+
+
+# 保存先 3 つだけを setting.json へ書く (ver15 resolve §6.3 / 初回ウィザード)
+#
+# ファイルを読み直して該当キーだけ差し替える。ウィザードが開いているあいだに
+# 設定画面を開いていても、互いの古い値で上書きし合わない。
+# 渡さなかった (None の) 欄は触らない。書き込みに失敗しても例外は投げない。
+#
+# 置き場は設定画面の一般タブと**同じキー**である (D1)。
+#   project_dir: timeline.project_dir / output_dir: general.output_directory
+#   work_dir   : general.work_directory
+def save_directory_settings(project_dir=None, output_dir=None, work_dir=None):
+    data = _read_settings_file()
+    if not isinstance(data, dict):
+        data = copy.deepcopy(DEFAULT_SETTINGS)
+    general = data.get("general")
+    if not isinstance(general, dict):
+        general = {}
+        data["general"] = general
+    timeline = data.get("timeline")
+    if not isinstance(timeline, dict):
+        timeline = {}
+        data["timeline"] = timeline
+    if project_dir is not None:
+        timeline["project_dir"] = str(project_dir).strip()
+    if output_dir is not None:
+        general["output_directory"] = str(output_dir).strip()
+    if work_dir is not None:
+        general["work_directory"] = str(work_dir).strip()
+    try:
+        _write_settings_file(data)
+    except OSError:
+        _logger.warning("保存先を保存できませんでした", exc_info=True)
+        return False
+    return True
+
+
 # 設定をsetting.jsonに保存する
 def save_settings(settings):
     # 実行時だけの出力キャンバス解決値を保存しない (ver11 resolve2 R2)。
@@ -2255,6 +2315,8 @@ class SettingsWindow(QWidget):
         self.ending_edit = None
         self.ending_enabled_check = None
         self.output_dir_edit = None
+        # プロジェクト保存先 (timeline.project_dir / ver15 resolve D1)
+        self.project_dir_edit = None
         # 自動更新チェック ON/OFF (request_autoupdate.md)
         self.auto_update_check_check = None
         # ラウドネス正規化 (YouTube 向け音量調節) ON/OFF (ver9 request1)
@@ -2388,6 +2450,7 @@ class SettingsWindow(QWidget):
             # 一般タブ: 保存先 (ウィザードで決めた値の確認先)
             "settings.general.output_dir": self.output_dir_edit,
             "settings.general.work_dir": self.work_dir_edit,
+            "settings.general.project_dir": self.project_dir_edit,
             # 字幕タブ: 一括の文字色 (役割ごとに 3 欄) とフォント追加。
             # 3 欄は横 1 行の QHBoxLayout に入っており、レイアウトには矩形が無い。
             # そのため欄ごとに登録し、穴は 3 つをまとめた範囲で空ける。
@@ -2415,6 +2478,25 @@ class SettingsWindow(QWidget):
         if self._blur_ui_enabled():
             self.tabs.addTab(self._blur_tab, tr("ぼかし"))
         self.tabs.addTab(self._build_account_tab(), tr("アカウント"))
+        # チュートリアル (ver15 resolve §7)。アカウントの次へ置く。
+        # tutorial.enabled が false のときは**タブごと出さない** (機能の元栓)。
+        self._tutorial_tab = self._build_tutorial_tab()
+        if self._tutorial_tab is not None:
+            self.tabs.addTab(self._tutorial_tab, tr("チュートリアル"))
+
+    # チュートリアルタブを作る (機能ごと無効なら None)
+    def _build_tutorial_tab(self):
+        from ..gui.tutorial import registry as tutorial_registry   # noqa: PLC0415
+        from ..gui.tutorial import state as tutorial_state         # noqa: PLC0415
+        from ..gui.tutorial.settings_tab import TutorialSettingsTab  # noqa: PLC0415
+
+        settings = getattr(self, "_loaded_settings", None) or load_settings()
+        if not tutorial_state.is_enabled(settings):
+            return None
+        tab = TutorialSettingsTab(settings, parent=self)
+        # C3 段 6 (「このチュートリアルはここからやり直せる」) が指す先
+        tutorial_registry.register("settings.tab.tutorial", tab)
+        return tab
 
     # ぼかしの設定を利用者へ見せるか (blur.enabled かつ blur.ui_enabled)。
     # タブを組む時点では _loaded_settings がまだ無いため、保存済みの設定を読む。
@@ -2506,6 +2588,24 @@ class SettingsWindow(QWidget):
         self.output_dir_edit = QLineEdit()
         grid.addWidget(self._make_column_label("出力ディレクトリ"), row, 0)
         grid.addLayout(self._make_dir_picker(self.output_dir_edit), row, 1)
+        row += 1
+
+        # プロジェクト保存先 (ver15 resolve D1)
+        # これまで timeline.project_dir はキーだけで画面に無く、空のままだと
+        # 取得した VOD の隣 (archive_work) にプロジェクトが積もっていた。
+        # 初回チュートリアルがこの欄と同じキーへ書くため、欄を画面にも出す
+        # (ウィザードだけが書ける隠し設定を作らない)。
+        self.project_dir_edit = QLineEdit()
+        self.project_dir_edit.setPlaceholderText(
+            tr("空の場合は出力ディレクトリ (それも空なら入力動画と同じ場所) に保存します"))
+        grid.addWidget(self._make_column_label("プロジェクト保存先"), row, 0)
+        grid.addLayout(self._make_dir_picker(self.project_dir_edit), row, 1)
+        row += 1
+
+        # 「続きから」の一覧はこのフォルダを走査する (project_io の extra_dirs)
+        grid.addWidget(self._make_note_label(
+            tr("編集の途中を保存する場所です。ここに入れたものが「続きから」の一覧に出ます")),
+            row, 1)
         row += 1
 
         # 作業フォルダ (docs/error/fromUser/resolve.md §6-5)
@@ -3434,6 +3534,11 @@ class SettingsWindow(QWidget):
     def _load_to_ui(self, source=None):
         # 表示用と保存マージ用に元設定を保持する
         self._loaded_settings = source if source is not None else load_settings()
+        # チュートリアルタブにも同じ設定を見せる (ver15 §7)。
+        # タブはこの画面より先に作られるため、ここで渡し直して食い違わせない。
+        tutorial_tab = getattr(self, "_tutorial_tab", None)
+        if tutorial_tab is not None:
+            tutorial_tab.set_settings(self._loaded_settings)
         general = self._loaded_settings.get("general", {})
         subtitle = self._loaded_settings.get("subtitle", {})
         silence_cut = self._loaded_settings.get("silence_cut", {})
@@ -3448,6 +3553,9 @@ class SettingsWindow(QWidget):
         self.ending_edit.setText(general.get("ending_video", ""))
         self.ending_enabled_check.setChecked(bool(general.get("ending_enabled", True)))
         self.output_dir_edit.setText(general.get("output_directory", ""))
+        # プロジェクト保存先 (ver15 resolve D1)。節が無い設定でも落ちないように既定を置く
+        self.project_dir_edit.setText(
+            self._loaded_settings.get("timeline", {}).get("project_dir", ""))
         # 作業フォルダ・必要な空き容量 (docs/error/fromUser/resolve.md §6-5)
         self.work_dir_edit.setText(general.get("work_directory", ""))
         self.min_free_space_spin.setValue(
@@ -3735,6 +3843,18 @@ class SettingsWindow(QWidget):
             "min_free_space_gb": self.min_free_space_spin.value(),
             "auto_update_check": self.auto_update_check_check.isChecked(),
         })
+        # プロジェクト保存先だけは timeline 節へ書く (ver15 resolve D1)。
+        # 画面の置き場は一般タブだが、キーは従来どおり timeline.project_dir のまま。
+        settings.setdefault("timeline", {})["project_dir"] = \
+            self.project_dir_edit.text().strip()
+        # チュートリアルの自動表示 (ver15 §7)。
+        # タブ側は切り替えた時点で setting.json へ書くが、この画面の「保存」が
+        # 開いた時点の古い値で巻き戻さないよう、いまのチェックを採る。
+        # 進行状態 (tutorial.state) は保存の出口で守られる (D3)。
+        tutorial_tab = getattr(self, "_tutorial_tab", None)
+        if tutorial_tab is not None:
+            settings.setdefault("tutorial", {})["auto_start"] = \
+                tutorial_tab.auto_start_check.isChecked()
         # 音量調節 (ラウドネス正規化 / ver9 request1)。
         # 目標値などの詳細は UI に出さないため base からそのまま引き継ぐ。
         settings.setdefault("loudness", {}).update({
