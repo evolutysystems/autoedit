@@ -445,8 +445,6 @@
                 「もう一度」を押すと、その画面を次に開いたときに案内が出ます。
               </span>
 
-              <span class="check is-checked"><span class="box"></span>はじめて使うときに自動で表示する</span>
-
               <div class="tut-table">
                 <div class="tut-row is-head">
                   <span>章</span><span>状態</span><span></span>
@@ -540,8 +538,9 @@
         「状態」は <strong>完了 / 未 / 予約中</strong> の 3 つで、
         <code>setting.json</code> の <code>tutorial.state.done_chapters</code> /
         <code>pending_chapters</code> から決める。
-        チェックは <code>tutorial.auto_start</code>、「最初からやり直す」は
-        <code>state.reset()</code> (確認を 1 回出す)。
+        「最初からやり直す」は <code>state.reset()</code> (確認を 1 回出す)。
+        初回の自動表示 (<code>tutorial.auto_start</code>) は画面に出さない
+        (2026-12-09 の判断。設定画面を見に来た時点でもう初回ではない)。
       </li>
       <li>
         チュートリアルの進行状態は、画面の「保存」を押さなくても<strong>その場で書く</strong>。

@@ -1,6 +1,6 @@
 # Stretheus (autoedit) 設計書
 
-最終更新日: 2026-11-20
+最終更新日: 2026-12-09
 対象バージョン: **v1.8.6** (`src/version.py` / `installer/AutoEdit.iss` と一致)
 対象: autoedit リポジトリ (配布名 **Stretheus**)
 
@@ -162,7 +162,10 @@ src/
 │   ├── project_library_dialog.py / project_resume_row.py / project_thumbnail.py
 │   ├── account_tab.py / subscription_window.py / points_indicator.py / billing_workers.py
 │   ├── theme.py             デザイントークンの唯一の出どころ (QSS 生成)
-│   ├── tutorial/            初回チュートリアル (state = 進行状態 / registry = 部品の名前表)
+│   ├── tutorial/            初回チュートリアル (§11)
+│   │   ├── state.py          進行状態 (Qt 非依存) / registry.py  部品の名前表
+│   │   ├── chapters.py       章と段の定義 (Qt 非依存) / overlay.py  暗転・穴・吹き出し
+│   │   └── wizard.py         初回ウィザード / settings_tab.py  設定画面のタブ
 │   └── timeline/            Timeline 編集画面 (view / controller / preview / ぼかし指定 ほか)
 ├── settings/
 │   ├── setting.json         設定の実体
@@ -690,7 +693,72 @@ AutoEditError
 
 ---
 
-## 11. 配布・リリース
+## 11. 初回チュートリアル
+
+初めて起動した利用者へ、**実際の画面の上で**使い方を案内する (ver15)。
+3 つの層でできている。
+
+| 層 | 実体 | 役割 |
+|---|---|---|
+| ① ウィザード | `gui/tutorial/wizard.py` | 初回だけ出る 4 枚のダイアログ (ようこそ / ログイン / 保存先 / 2 つの用途) |
+| ② コーチマーク | `gui/tutorial/overlay.py` | 本物の画面を暗転し、案内する部品だけ穴を空けて吹き出しを出す |
+| ③ 設定タブ | `gui/tutorial/settings_tab.py` | 設定画面の「チュートリアル」タブ。章ごとにいつでも出せる |
+
+### 11.1 章 (`chapters.py`)
+
+段 (`Step`) は **Qt を知らないデータ**で書く。文言は `lambda: tr(...)` なので、
+表示中に言語を切り替えてもその場で書き変わる。
+
+| 章 ID | 章 | 段 | 画面 | 出るきっかけ |
+|---|---|---|---|---|
+| `clip` | クリップ用の使い方 | 5 | メイン画面 / クリップ用タブ | 初回に自動 |
+| `archive` | アーカイブ切り抜き用の使い方 | 8 | メイン画面 / アーカイブ用タブ | 初回に自動 (`archive.enabled` が false なら出ない) |
+| `settings` | 設定画面の使い方 | 7 | メイン画面 → 設定画面 | 初回に自動 (窓をまたぐ唯一の章) |
+| `timeline` | Timeline 編集画面の使い方 | 14 | Timeline 編集画面 | **予約**。その画面を初めて開いたとき |
+| `archive_timeline` | 切り抜き編集画面の固有機能 | 5 | 切り抜き編集画面 | **予約**。その画面を初めて開いたとき |
+
+```
+初回起動 (is_first_run)
+  └ ウィザード W1〜W4
+        ├ 最後まで見た → clip → archive → settings を続けて出す
+        │                 timeline / archive_timeline は pending_chapters へ予約
+        └ スキップ      → 何も出さない (skipped = true)
+
+Timeline 編集画面 / 切り抜き編集画面の showEvent
+  └ run_pending(章) … 予約があればその場で 1 回だけ出す (取り出したら予約は消える)
+```
+
+### 11.2 指し示す仕組み
+
+* 画面側は `registry.register_targets({"clip.run_button": widget, ...})` で**部品を名前で登録**する
+  (弱参照。登録するだけで見た目も挙動も変わらない)。
+* `overlay.py` は対象の窓の子として 1 枚だけ作られ、
+  `setMask(窓 − 穴 + 吹き出し)` により**穴の内側のクリックは本物の部品へ届く**。
+* 対象が見つからない / 隠れている段は黙って飛ばす。
+  これから開く画面を指す段 (設定画面) だけ `tutorial.overlay.target_wait_ms` まで待つ。
+* 窓が閉じたら残りの段を予約へ戻し、次にその画面を開いたときに続きから出す。
+
+### 11.3 進行状態
+
+`setting.json` の `tutorial` 節に持つ (§6.2)。進行状態 `tutorial.state` だけは
+**保存の出口でファイル側の現行値を採る** (§6.4)。設定画面を開いたまま章が進んでも、
+その後の「保存」で進行状態が巻き戻らないようにするため。
+
+| キー | 中身 |
+|---|---|
+| `enabled` / `auto_start` | 機能ごとの有効・初回の自動表示 (どちらも画面には出さない) |
+| `chapters.<章 ID>` | 章ごとの ON/OFF (配布後に困った章だけ切れる) |
+| `state.wizard_done` / `skipped` | ウィザードを最後まで見たか / 途中で降りたか |
+| `state.done_chapters` / `pending_chapters` | 完了した章 / 予約した章 |
+| `overlay.*` / `wizard.*` | 暗転の濃さ・穴の余白・吹き出しの幅など、見た目の寸法 |
+
+初回かどうかは「まだ見ていない」だけでは決めない。更新で入った既存利用者にも
+`tutorial.state` は新しいキーとして足されるため、**使った痕跡**
+(保存先の設定・プロジェクトの履歴など) があれば初回とは見なさない。
+
+---
+
+## 12. 配布・リリース
 
 * PyInstaller の **onedir** で `Stretheus.exe` を作り (`src/main_window.spec`)、
   Inno Setup のダウンローダ型インストーラ (`installer/AutoEdit.iss`) で配る。
@@ -701,7 +769,7 @@ AutoEditError
 
 ---
 
-## 12. テスト方針
+## 13. テスト方針
 
 * フレームワークは**標準 `unittest`** のみ。実行は `python -m unittest discover -s tests`。
 * ネットワーク・GUI の実操作・実際の FFmpeg 実行には依存させない
@@ -711,7 +779,7 @@ AutoEditError
 
 ---
 
-## 13. 既知の未解決事項
+## 14. 既知の未解決事項
 
 | # | 項目 | 現状 |
 |---|---|---|

@@ -157,6 +157,11 @@ class ArchiveTimelineDialog(TimelineEditorDialog):
         self._bind_graph_toggle()
         return host
 
+    # この画面は切り抜き編集なので、固有機能の章 (C5) を出す (ver15 §4.3 / S8)
+    def _tutorial_chapter(self):
+        from ..tutorial import state as tutorial_state    # noqa: PLC0415
+        return tutorial_state.CHAPTER_ARCHIVE_TIMELINE
+
     def _decide_button_text(self):
         return tr("完了（切り抜き＋字幕焼き込み）")
 

@@ -3,7 +3,7 @@
 要望: `docs/request/ver15/request.md`
 作成: 2026-12-02 / 対象 v1.8.6 (main) / 調査対象: `src/` `tests/` `docs/`
 
-**実装状況 (2026-12-09)**: 利用者の指示により **S1 〜 S6 を実装した** (§15)。
+**実装状況 (2026-12-09)**: 利用者の指示により **S1 〜 S9 (全部) を実装した** (§15)。
 
 | 済 | 中身 |
 |---|---|
@@ -12,8 +12,10 @@
 | S3 | `src/gui/tutorial/overlay.py` — コーチマーク本体 (`TutorialOverlay` = 暗転・穴・吹き出し / `CoachRunner` = 段送り・追従・スキップ・中断)。`tests/test_tutorial_overlay.py` (13 件) |
 | S4 | `src/gui/tutorial/chapters.py` — 章と段の定義 (Qt 非依存)。**C1 (クリップ用の使い方) の 5 段のみ**。`tests/test_tutorial_chapters.py` (12 件) と `src/i18n/catalog_en.py` の対訳 15 文言 |
 | S5 | `src/gui/tutorial/wizard.py` — 初回ウィザード W1〜W4 (§6)。`main_window._main()` の `start_if_first_run` / 章を続けて出す `overlay.start_sequence` / 設定画面の一般タブへ**プロジェクト保存先**の欄 (D1) と `save_directory_settings` (§6.3)。`tests/test_tutorial_wizard.py` (17 件) と対訳 36 文言 |
-
-| S6 | `src/gui/tutorial/settings_tab.py` — 設定画面の「チュートリアル」タブ (§7)。自動表示の切り替え / 章の一覧と「もう一度」「取り消す」/「最初からやり直す」/ ウィザードを開く。`tests/test_tutorial_settings_tab.py` (12 件) と対訳 14 文言 |
+| S6 | `src/gui/tutorial/settings_tab.py` — 設定画面の「チュートリアル」タブ (§7)。章の一覧と「もう一度」「取り消す」/「最初からやり直す」/ ウィザードを開く。`tests/test_tutorial_settings_tab.py` (12 件) と対訳 14 文言 |
+| S7 | `chapters.py` へ **C2 アーカイブ (8 段)** と **C3 設定画面 (7 段)** を追加 (§4.2)。窓をまたぐ章のために「これから開く画面を待つ」仕掛け (`Step.wait` / `target_wait_ms`) と、タブ番号を実行時に決める仕掛け (関数の `tab_index`) を足した。テスト 5 件追加と対訳 34 文言 |
+| S8 | `chapters.py` へ **C4 Timeline 編集 (14 段)** と **C5 切り抜き編集 (5 段)** を追加 (§4.2) し、両画面の `showEvent` から予約を取り出す (`run_pending` / §4.3)。画面ごとの章は `_tutorial_chapter()` フックで分ける。吹き出しが穴に重なる不具合も直した (§5.1)。`tests/test_tutorial_deferred.py` (6 件) と対訳 41 文言 |
+| S9 | 現行文書への反映 (§16): `docs/design/design.md` へ **§11「初回チュートリアル」**、`design.html` の設定一覧、`test_matrix.md` へ手動チェック 10 項目、`docs/howto/howtouse.md` へ **3 章「はじめてのチュートリアル」**、`docs/README.md` と `docs/layout/` の「未実装」表記の更新 |
 
 **ここでアプリの挙動が変わる。**
 
@@ -22,8 +24,11 @@
   最後まで見ると C1 (クリップ用) の案内へ続く。
 * **設定画面に「チュートリアル」タブが増えた** (アカウントの次)。初回でなくても
   ここから章を出せる。`tutorial.enabled` が false ならタブごと出ない。
-* C2 / C3 は**まだ章が無いので飛ばされる** (S7 で足す)。C4 / C5 は予約されるが、
-  取り出す側 (各画面の `run_pending`) が S8 のためまだ出ない。
+* **初回は C1 → C2 → C3 まで続けて出る** (Q4 / S7 で C2・C3 が入った)。
+* **Timeline 編集画面と切り抜き編集画面を初めて開くと、予約していた C4 / C5 が出る**
+  (S8)。出るのは最初の 1 回だけで、2 度目からは静かに開く。
+  長い処理の直後に開く画面なので、`showEvent` のシングルショットで呼び、
+  先読みや初回描画に割り込まない。
 
 S3 / S4 の通し確認は、本物の `MainWindow` をオフスクリーンで起こして C1 を 5 段とも
 走らせ、段ごとの穴・吹き出しの位置と画像を目視した (穴は対象 + 余白、吹き出しは
@@ -164,7 +169,7 @@ Timeline 編集画面を「ゲームのように実際に触らせる」案も�
 ```jsonc
 "tutorial": {
     "enabled": true,              // false で機能ごと無効 (自動起動もタブも出さない)
-    "auto_start": true,           // 初回の自動起動
+    "auto_start": true,           // 初回の自動起動 (画面には出さない / 設定ファイルだけの元栓)
     "version": 1,                 // 章立ての版。上げると「新しい章がある」判定に使える
     "state": {
         "wizard_done": false,     // ウィザードを最後まで見たか
@@ -292,6 +297,18 @@ src/gui/tutorial/
 
 * `archive.enabled` が偽 (タブが「無効です」の案内だけ) のときは**章ごと飛ばす**。
 
+**実装で変えた点 (S7)**
+
+| 設計 | 実装 | 理由 |
+|---|---|---|
+| `main.tab.archive` | `main.tab_bar` + `tab_index=1` | タブ 1 枚ごとの部品は無い (§5.4 と同じ) |
+| `archive.drop_area` | `archive.input_edit` + `browse_button` + `chat_browse_button` | アーカイブ用タブにドロップ領域は無く、パス欄と参照ボタンで入力する |
+| `archive.resume_button` | `archive.resume_row` | 「続きから」は行ごと (`ProjectResumeRow`) で登録されている |
+
+* 段 3 (Twitch ログイン) と段 4 (手元の動画) は**入力ソースで入れ替わる**。出ていない方は
+  §5.3 の経路で黙って飛ばされるため、どちらのモードでも筋が通る
+  (ローカル選択で通すと 1→2→4→5→6→7→8 の 7 段になることを確認した)。
+
 #### C3 設定画面 — 画面: メイン画面 → 設定画面
 
 | 段 | 対象 | 中身 | 進行 |
@@ -302,6 +319,22 @@ src/gui/tutorial/
 | 4 | `settings.subtitle.font_add` | **フォントの追加**ができる (`.ttf` `.otf` `.ttc` を `settings/fonts` へ取り込む) | manual |
 | 5 | `settings.save_button` | 変更は**保存**を押すまで反映されない | manual |
 | 6 | `settings.tab.tutorial` | このチュートリアルはここからやり直せる | manual |
+
+**実装で変えた点 (S7)**
+
+| 設計 | 実装 | 理由 |
+|---|---|---|
+| 6 段 | **7 段** (段 3 に「字幕タブを押す」を追加 / click) | 段 3・4 の対象 (文字色・フォント追加) は字幕タブの中にあり、他のタブを見ているあいだは §5.3 で飛ばされてしまう。こちらでタブを切り替えると §1.3「操作を奪わない」に反するため、**本人に押してもらう** (C2 段 1 と同じ形) |
+| `settings.tabs` | `settings.tab_bar` | `settings.tabs` は中身を含む全体で、穴が画面いっぱいになる。タブバーだけを指す |
+| `settings.subtitle.colors` | `color_edit` + `sub_color_edit` + `comment_color_edit` の和 | 3 欄をまとめて囲む |
+| `settings.tab.tutorial` | `settings.tab_bar` + **番号を返す関数** | ぼかしタブの有無でタブ番号が動くため、`SettingsWindow._tutorial_tab_index` を実行時に読む (§5.4) |
+
+* 段 1 で歯車を押すと設定画面が**これから開く**。段 2 は `wait=True` を持ち、
+  対象が現れるまで `tutorial.overlay.target_wait_ms` (既定 2000ms) だけ待つ (§5.3)。
+  待っているあいだはメイン画面側の吹き出しを隠す。
+* 窓をまたぐ章はこれだけ。オーバーレイは `widget.window()` で毎回たどり直すので、
+  段 2 以降は自動で設定画面の上へ移る (実機で 1→2 で `MainWindow` → `SettingsWindow` に
+  移り、7 段すべて出ることを確認した)。
 
 #### C4 Timeline 画面の使い方 — 画面: Timeline 編集画面 (予約)
 
@@ -389,11 +422,22 @@ mask = QRegion(窓全体) - QRegion(穴, 角丸) ... 吹き出しの矩形は ma
 * 「本人の操作を待つ段」(`advance="click"`) では「次へ」もキーも効かない。
   待っている操作そのものだけが段を進める (`CoachRunner.advance(force=True)`)。
 
+**吹き出しの置き場所 (S8 で直した)**
+
+下 → 上 → 右 → 左の順に試すとき、はみ出しの判定を**関係ある軸だけ**で見るようにした。
+以前は「上なら高さは足りているのに左右へはみ出している」だけで候補が落ち、
+最後の押し込みで**穴の上に吹き出しが重なって**いた (画面の隅にある部品で起きる。
+Timeline のズームボタンで確認した)。いまは候補ごとに窓の中へ寄せてから、
+穴と重ならないかを見る。どこにも逃げられない大きな穴のときは、上下で広い方へ寄せる。
+
+---
+
 ### 5.3 対象の追従と例外
 
 | 事情 | ふるまい |
 |---|---|
 | 対象が registry に無い / `isVisible()` が偽 | その段を飛ばす (`_logger.info`)。章は続ける |
+| 対象が**これから開く画面**にある (C3 段 2 の設定画面) | 段が `wait=True` を持つときだけ、`tutorial.overlay.target_wait_ms` (既定 2000ms) まで待つ。待つあいだは前の段の吹き出しを隠す。現れなければ上と同じく飛ばす (S7 で追加) |
 | 対象が別タブにある | `isVisible()` が偽になるため、上と同じ経路で飛ばす (`require_tab` は置かなかった / §5.4) |
 | 段の途中で対象が消えた (手でタブを切り替えた等) | 追従のたびに測り直しているので気付ける。その段を打ち切って**次の段へ送る** |
 | 窓が動く・大きさが変わる・タブが切り替わる | 親窓に `eventFilter` (Resize / Move) + `QTimer(follow_interval_ms 既定 200ms)` で矩形を測り直す |
@@ -413,6 +457,9 @@ Step(
     advance="manual",                  # manual / click
     signal="",                         # advance="click" で待つシグナル名 (空なら自動で探す)
     tab_index=None,                    # 対象がタブバーのとき、穴を空けるタブの番号
+                                       # (タブバーを受けて番号を返す関数も可 / S7 で追加。
+                                       #  ぼかしタブの有無で動く「チュートリアル」タブ用)
+    wait=False,                        # 真なら対象が現れるまで待つ (S7 で追加 / §5.3)
     require=lambda s: True,            # 設定による出し分け (例: archive.enabled)
     image="",                          # 吹き出しへ添える図 (src/ 相対。既定は空 = 文字だけ / Q11)
 )
@@ -498,7 +545,7 @@ Step(
 | 部品 | 中身 |
 |---|---|
 | 見出し + 説明 | 「章ごとに、実際の画面の上で案内します」 |
-| **自動で表示する** (チェック) | `tutorial.auto_start`。切り替えた時点で `state.py` 経由で保存 |
+| ~~**自動で表示する** (チェック)~~ | **置かない** (2026-12-09 / 利用者の判断)。初めて使う人のための仕組みであり、設定画面を見に来た時点でもう初回ではないため使い道が無い。`tutorial.auto_start` のキーは配布後に止める口として残す (§8) |
 | 章の一覧 (表) | 章名 / 対象画面 / 状態 (**完了 / 未 / 予約中**) / ボタン |
 | 章ごとのボタン | その画面が**開いていれば即実行**、開いていなければ「次に開いたときに実行」= 予約し、案内を出す |
 | **最初からやり直す** | `state.reset()` → `wizard_done=false` `skipped=false` `done_chapters=[]`。押すと確認を 1 回。次の起動でウィザードから |
@@ -513,10 +560,10 @@ C3 段 6 でこのタブを指すため、`settings.tab.tutorial` を registry �
   `None` を返し、**タブごと出ない** (「押しても何も起きない口」を残さない)。
 * 一覧に出すのは**実装済みの章だけ**である (`chapters.CHAPTERS` にあるもの)。
   いまはウィザードの行 + C1 の 2 行。章を足せば行も増える (このファイルは変えなくてよい)。
-* 「自動で表示する」は切り替えた時点で `settings_window.save_tutorial_option()` が
-  `tutorial.auto_start` だけを書く。あわせて `_collect_settings()` が**タブの現在値**を
-  採るようにした。D3 の守りは `tutorial.state` だけが対象のため、これが無いと
-  設定画面の「保存」が開いた時点の古いチェックで上書きしてしまう。
+* **「自動で表示する」のチェックは外した** (2026-12-09 / 動作確認のうえでの利用者の判断)。
+  画面からチュートリアルの設定を変える口は無くなったため、`_collect_settings()` は
+  `tutorial` 節を読み込んだまま運ぶ。進行状態 (`tutorial.state`) だけは保存の出口で
+  ファイル側の現行値へ戻す (D3) ので、設定画面を開いたまま章が進んでも消えない。
 * 「もう一度」は、その章の窓 (`Chapter.window_key`) が**見えていれば即実行**、
   無ければ予約して知らせる。即実行のときは**設定画面を先に閉じる**
   (閉じないとコーチマークが設定画面の裏に隠れて操作できない)。
@@ -524,14 +571,16 @@ C3 段 6 でこのタブを指すため、`settings.tab.tutorial` を registry �
 * 予約中の章はボタンが「取り消す」になる (`state.disarm_chapter`)。
 * **注意 (この製品の従来からの作り)**: `load_settings()` は、設定ファイルに**無い**節を
   `DEFAULT_SETTINGS` と**同じ辞書**のまま返す。そのため読み込んだ設定へ書き込むと、
-  その節が既定値ごと書き換わる (同じプロセスのあいだ)。`state.set_auto_start` /
-  ウィザードの `_save_paths` は手元の設定へも値を入れるため、ここに触れる。
+  その節が既定値ごと書き換わる (同じプロセスのあいだ)。ウィザードの `_save_paths` は
+  手元の設定へも値を入れるため、ここに触れる。
   実機では `setting.json` に `tutorial` 節があるので起きないが、
   **単体テストでは既定値そのままの設定ファイルを置いてから読ませること**
   (置かないと後続のテストまで巻き添えになる)。
 * `settings.tab.tutorial` には**タブのページ**を登録した。タブバーの 1 枚を指すには
-  タブ番号が要るが、この番号はぼかしタブの有無で動くため、段のデータに書けない。
-  C3 段 6 (S7) はこのページを指す。
+  タブ番号が要るが、この番号はぼかしタブの有無で動く。
+  S7 では `SettingsWindow._tutorial_tab_index` (`addTab` の戻り値) を覚えておき、
+  段の `tab_index` に**タブバーを受けて番号を返す関数**を渡す形にした。
+  ページ自身 (`settings.tab.tutorial`) は、そのタブを開いていないと見えないため指せない。
 
 ---
 
@@ -540,7 +589,7 @@ C3 段 6 でこのタブを指すため、`settings.tab.tutorial` を registry �
 ```jsonc
 "tutorial": {
     "enabled": true,
-    "auto_start": true,
+    "auto_start": true,           // 画面には出さない (§7 / 2026-12-09 の判断)
     "version": 1,
     "manual_url": "",             // 空ならリンクを出さない (Q13。URL が決まったら入れる)
     "state": {
@@ -564,6 +613,7 @@ C3 段 6 でこのタブを指すため、`settings.tab.tutorial` を registry �
         "bubble_width_px": 360,
         "bubble_margin_px": 16,
         "follow_interval_ms": 200,
+        "target_wait_ms": 2000,   // これから開く画面を待てる時間 (§5.3 / S7 で追加)
         "advance_keys": ["Return", "Enter", "Right"],
         "skip_key": "Escape"
     },
@@ -710,18 +760,18 @@ S2 registry        各画面の register_targets (出し先だけ。見た目は
 S3 overlay         コーチマーク 1 枚 (穴・吹き出し・追従・スキップ)                       ← 済
 S4 chapters C1     クリップ用の章だけで通し確認                                            ← 済
 S5 wizard          W1〜W4 (ログイン・保存先・用途) + 一般タブのプロジェクト保存先 (D1)  ← 済
-S6 settings_tab    章一覧・やり直し・自動表示 ON/OFF                                     ← 済
-S7 chapters C2/C3  アーカイブ / 設定画面
-S8 chapters C4/C5  予約の仕掛け + Timeline / 切り抜き編集
-S9 i18n + 文書     catalog_en、docs/design/design.md への反映、howtouse.md に 1 節
+S6 settings_tab    章一覧・やり直し (自動表示の切り替えは置かない / §7)                 ← 済
+S7 chapters C2/C3  アーカイブ / 設定画面 (窓をまたぐ章の待ち合わせを含む)              ← 済
+S8 chapters C4/C5  予約の取り出し + Timeline / 切り抜き編集                           ← 済
+S9 i18n + 文書     catalog_en、docs/design/design.md への反映、howtouse.md に 1 節      ← 済
 ```
 
 S1〜S2 は画面の見た目を何も変えない (状態の土台と、部品を名前で引ける表を足すだけ) ため、
 見た目の決定を待たずに進められる。S3 以降は §13 の HTML を見てからの指示で着手する。
 
-S6 まで済んだ時点で、**初回起動ならウィザード → C1 の案内**、
-**設定画面の「チュートリアル」タブからはいつでも**章を出せる。
-残るのは章そのもの (S7 の C2 / C3、S8 の C4 / C5 と予約の取り出し) と、文書の反映 (S9)。
+S8 まで済んだ時点で、**初回起動ならウィザード → C1 → C2 → C3 の案内** (Q4)、
+**編集画面を初めて開けば C4 / C5**、**設定画面の「チュートリアル」タブからはいつでも**
+章を出せる。章は 5 つとも揃った。残るのは文書の反映 (S9) だけ。
 
 `catalog_en` への対訳は S9 まで溜めず、
 **章を足すたびにその場で足す** (ソースの `tr()` を突き合わせる検査があり、
@@ -729,11 +779,13 @@ S6 まで済んだ時点で、**初回起動ならウィザード → C1 の案�
 
 ---
 
-## 16. 現行仕様への反映先 (実装後)
+## 16. 現行仕様への反映先 (実装後) — S9 で反映済み
 
-* `docs/design/design.md` — 「初回チュートリアル」の節 (構成・状態・設定キー) を追記。
-* `docs/design/design.html` — 設定項目一覧へ `tutorial.*` を追記。
-* `docs/design/test_matrix.md` — §12 のチェックリスト。
-* `docs/howto/howtouse.md` — 2 章の後へ「はじめてのチュートリアル」を 1 節。
-* `docs/layout/` — §13 の 3 ファイル。
-* `docs/README.md` §3.1 — ver15 の行を追加。
+| 文書 | 反映した内容 |
+|---|---|
+| `docs/design/design.md` | **§11「初回チュートリアル」を新設** (3 つの層・章の一覧・指し示す仕組み・進行状態)。以降の節は §12 配布 / §13 テスト方針 / §14 既知の未解決事項へ繰り下げ。§2.1 のパッケージ構成に `gui/tutorial/` の中身を追記 |
+| `docs/design/design.html` | 設定項目一覧へ `tutorial` 節 (全 20)、代表キーへ `tutorial.enabled`、互換性方針へ `tutorial.state` の但し書き、モジュール構成図へ `gui/tutorial/*` |
+| `docs/design/test_matrix.md` | §1 の対応表へ §11 の行、**§3「手動で確かめること」** (§12.2 の 10 項目) を新設。実測値を 2026-12-09 (138 ファイル / 2598 件) に更新 |
+| `docs/howto/howtouse.md` | **3 章「はじめてのチュートリアル」を新設** (以降の章を繰り下げ、目次と章リンクも更新)。設定画面のタブ表と「チュートリアルタブ」の説明、一般タブの**プロジェクト保存先**、困ったときの 2 行 |
+| `docs/layout/` | `index.html` / `README.md` の「設計案・未実装」という断りを外した (3 ファイルは S1 以前に作成済み) |
+| `docs/README.md` §3.1 | ver15 の行を「設計のみ・未実装」から実装済みへ。章の構成 (5 章の段数と、予約で出る 2 章) を追記 |

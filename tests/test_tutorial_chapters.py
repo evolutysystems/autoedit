@@ -111,11 +111,38 @@ class StepsForTest(unittest.TestCase):
         settings["tutorial"]["chapters"]["clip"] = False
         self.assertEqual(chapters.steps_for(state.CHAPTER_CLIP, settings), [])
 
-    # 未定義の章 ID を渡しても落ちない (まだ実装していない章 / S7・S8)
+    # 知らない章 ID を渡しても落ちない
     def test_unknown_chapter_is_empty(self):
         self.assertEqual(chapters.steps_for("not_a_chapter", _settings()), [])
-        self.assertEqual(chapters.steps_for(state.CHAPTER_TIMELINE, _settings()), [])
-        self.assertEqual(chapters.title_of(state.CHAPTER_TIMELINE), "")
+        self.assertEqual(chapters.title_of("not_a_chapter"), "")
+
+    # 設計 (§4.2) の 5 章がすべて揃っている
+    def test_every_designed_chapter_exists(self):
+        settings = _settings()
+        expected = {
+            state.CHAPTER_CLIP: 5,
+            state.CHAPTER_ARCHIVE: 8,
+            state.CHAPTER_SETTINGS: 7,      # 設計の 6 段 + 「字幕タブを押す」(§4.2)
+            state.CHAPTER_TIMELINE: 14,
+            state.CHAPTER_ARCHIVE_TIMELINE: 5,
+        }
+        self.assertEqual(set(chapters.chapter_ids()), set(expected))
+        for chapter_id, count in expected.items():
+            with self.subTest(chapter=chapter_id):
+                self.assertEqual(len(chapters.steps_for(chapter_id, settings)), count)
+                self.assertTrue(chapters.title_of(chapter_id))
+
+    # 予約で出す章は、その画面の窓を指している (§4.3)
+    def test_deferred_chapters_point_at_their_window(self):
+        self.assertEqual(chapters.chapter(state.CHAPTER_TIMELINE).window_key,
+                         "timeline.window")
+        self.assertEqual(chapters.chapter(state.CHAPTER_ARCHIVE_TIMELINE).window_key,
+                         "archive_timeline.window")
+
+    # 切り抜き編集の最後の段は、指す部品を持たない (吹き出しだけ / §5.4)
+    def test_last_archive_timeline_step_has_no_target(self):
+        steps = chapters.steps_for(state.CHAPTER_ARCHIVE_TIMELINE, _settings())
+        self.assertEqual(steps[-1].keys, ())
 
     # 段の require が偽なら、その段だけ落ちる
     def test_step_require_filters_single_step(self):
@@ -138,6 +165,25 @@ class StepsForTest(unittest.TestCase):
         step = chapters.Step(keys=("a.b",), title=lambda: "1", body=lambda: "x",
                              require=lambda _s: 1 / 0)
         self.assertFalse(step.allowed(_settings()))
+
+    # アーカイブ機能が無効なら C2 は消える (§12.1)
+    def test_archive_chapter_requires_the_feature(self):
+        settings = _settings()
+        self.assertTrue(chapters.steps_for(state.CHAPTER_ARCHIVE, settings))
+        settings["archive"]["enabled"] = False
+        self.assertEqual(chapters.steps_for(state.CHAPTER_ARCHIVE, settings), [])
+
+    # 設定画面の章は**窓をまたぐ**ため、開くのを待つ段を持つ (§5.3)
+    def test_settings_chapter_waits_for_the_window(self):
+        steps = chapters.steps_for(state.CHAPTER_SETTINGS, _settings())
+        self.assertEqual(steps[0].advance, chapters.ADVANCE_CLICK)   # 歯車を押させる
+        self.assertTrue(any(step.wait for step in steps))
+
+    # 本人に押させる段 (タブ・歯車) は「次へ」を出さない
+    def test_click_steps_are_the_switching_ones(self):
+        archive = chapters.steps_for(state.CHAPTER_ARCHIVE, _settings())
+        self.assertEqual(archive[0].advance, chapters.ADVANCE_CLICK)
+        self.assertEqual(archive[0].tab_index, 1)
 
     # 章の並びは自動で出す順 → 予約で出す順 (§4.3)
     def test_chapter_ids_order(self):

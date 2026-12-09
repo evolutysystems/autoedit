@@ -601,6 +601,25 @@ class TimelineEditorDialog(QDialog):
             self.preview.prefetch_initial()
         except Exception:  # noqa: BLE001 (先読みの失敗で画面を開けなくしない)
             _logger.exception("プレビュー音声の先読みに失敗しました (再生時に作り直します)")
+        # 予約してあるチュートリアルの章を出す (ver15 resolve §4.3 / S8)。
+        # 画面が出てからシングルショットで呼ぶ。長い処理の直後に開く画面なので、
+        # 先読みや初回描画の前に割り込まない。
+        QTimer.singleShot(0, self._start_pending_tutorial)
+
+    # この画面に割り当てられた章 ID (派生画面向けのフック / ver15 §4.3)
+    def _tutorial_chapter(self):
+        from ..tutorial import state as tutorial_state    # noqa: PLC0415
+        return tutorial_state.CHAPTER_TIMELINE
+
+    # 予約してある章があれば出す (無ければ何もしない)
+    def _start_pending_tutorial(self):
+        if not self.isVisible():
+            return
+        try:
+            from ..tutorial import run_pending    # noqa: PLC0415 (開くときだけ読む)
+            run_pending(self._settings, self._tutorial_chapter(), window=self)
+        except Exception:  # noqa: BLE001 (チュートリアルの失敗で編集を止めない)
+            _logger.exception("チュートリアルを開始できませんでした")
 
     # ------------------------------------------------------------------
     # トラッキングぼかし (ver5 resolve2 §5.6.1)

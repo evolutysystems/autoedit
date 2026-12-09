@@ -1669,6 +1669,7 @@ DEFAULT_SETTINGS = {
             "bubble_width_px": 360,       # 吹き出しの幅
             "bubble_margin_px": 16,       # 吹き出しと穴・窓枠との間隔
             "follow_interval_ms": 200,    # 対象の位置を測り直す間隔
+            "target_wait_ms": 2000,       # これから開く画面を待てる時間 (§5.3)
             "advance_keys": ["Return", "Enter", "Right"],
             "skip_key": "Escape",
         },
@@ -2171,31 +2172,6 @@ def save_tutorial_state(state):
     return True
 
 
-# チュートリアルの設定を 1 つだけ setting.json へ書く (ver15 resolve §7)
-#
-# 設定タブの「自動で表示する」は、画面の「保存」を押さなくてもその場で効かせる。
-# 他の節を巻き戻さないよう、ファイルを読み直して該当キーだけ差し替える。
-# tutorial.state は save_tutorial_state の持ち場なので、ここでは触らせない。
-def save_tutorial_option(key, value):
-    name = str(key or "").strip()
-    if not name or name == "state":
-        return False
-    data = _read_settings_file()
-    if not isinstance(data, dict):
-        data = copy.deepcopy(DEFAULT_SETTINGS)
-    tutorial = data.get("tutorial")
-    if not isinstance(tutorial, dict):
-        tutorial = copy.deepcopy(DEFAULT_SETTINGS["tutorial"])
-        data["tutorial"] = tutorial
-    tutorial[name] = value
-    try:
-        _write_settings_file(data)
-    except OSError:
-        _logger.warning("チュートリアルの設定を保存できませんでした", exc_info=True)
-        return False
-    return True
-
-
 # 保存先 3 つだけを setting.json へ書く (ver15 resolve §6.3 / 初回ウィザード)
 #
 # ファイルを読み直して該当キーだけ差し替える。ウィザードが開いているあいだに
@@ -2481,8 +2457,12 @@ class SettingsWindow(QWidget):
         # チュートリアル (ver15 resolve §7)。アカウントの次へ置く。
         # tutorial.enabled が false のときは**タブごと出さない** (機能の元栓)。
         self._tutorial_tab = self._build_tutorial_tab()
+        # チュートリアルの章が「このタブ」を指せるよう、並び順を覚えておく。
+        # ぼかしタブの有無で番号が動くため、章の定義には書けない (ver15 §5.4)。
+        self._tutorial_tab_index = -1
         if self._tutorial_tab is not None:
-            self.tabs.addTab(self._tutorial_tab, tr("チュートリアル"))
+            self._tutorial_tab_index = self.tabs.addTab(
+                self._tutorial_tab, tr("チュートリアル"))
 
     # チュートリアルタブを作る (機能ごと無効なら None)
     def _build_tutorial_tab(self):
@@ -3847,14 +3827,9 @@ class SettingsWindow(QWidget):
         # 画面の置き場は一般タブだが、キーは従来どおり timeline.project_dir のまま。
         settings.setdefault("timeline", {})["project_dir"] = \
             self.project_dir_edit.text().strip()
-        # チュートリアルの自動表示 (ver15 §7)。
-        # タブ側は切り替えた時点で setting.json へ書くが、この画面の「保存」が
-        # 開いた時点の古い値で巻き戻さないよう、いまのチェックを採る。
-        # 進行状態 (tutorial.state) は保存の出口で守られる (D3)。
-        tutorial_tab = getattr(self, "_tutorial_tab", None)
-        if tutorial_tab is not None:
-            settings.setdefault("tutorial", {})["auto_start"] = \
-                tutorial_tab.auto_start_check.isChecked()
+        # チュートリアルの設定は画面から変えない (ver15 §7 / 2026-12-09 の判断)。
+        # tutorial 節は読み込んだ値のまま運ぶ。進行状態 (tutorial.state) だけは
+        # 保存の出口でファイル側の現行値へ戻す (D3)。
         # 音量調節 (ラウドネス正規化 / ver9 request1)。
         # 目標値などの詳細は UI に出さないため base からそのまま引き継ぐ。
         settings.setdefault("loudness", {}).update({

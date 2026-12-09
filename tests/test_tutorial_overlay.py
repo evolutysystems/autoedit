@@ -19,6 +19,7 @@ from src.settings import settings_window as sw
 
 try:
     from PySide6.QtCore import QPoint, Qt
+    from PySide6.QtTest import QTest
     from PySide6.QtWidgets import (
         QApplication,
         QMessageBox,
@@ -210,6 +211,55 @@ class CoachOverlayTest(unittest.TestCase):
         self.assertIsNotNone(runner)
         self.assertFalse(runner._overlay.hole().isValid())
         self.assertTrue(runner._overlay.bubble.isVisible())
+
+    # これから現れる対象は少しだけ待つ (設定画面のように後から開く画面 / §5.3)
+    def test_wait_step_waits_for_a_late_target(self):
+        late = QPushButton("あとから", self.window)
+        late.hide()
+        runner = self._start([
+            self._step("t.first"),
+            chapters.Step(keys=("t.late",), title=lambda: "待つ段",
+                          body=lambda: "本文", wait=True),
+        ])
+        runner.advance()
+        # まだ対象が無いので段は出ていない (待っている)
+        self.assertEqual(runner.index(), 0)
+        registry.register("t.late", late)
+        late.show()
+        QTest.qWait(500)
+        self.assertEqual(runner.index(), 1)
+        self.assertTrue(runner.is_active())
+
+    # 待っても現れなければ、その段を飛ばして章を終える
+    def test_wait_step_gives_up(self):
+        settings = self.settings
+        settings["tutorial"]["overlay"]["target_wait_ms"] = 300
+        runner = self._start([
+            self._step("t.first"),
+            chapters.Step(keys=("t.never",), title=lambda: "来ない段",
+                          body=lambda: "本文", wait=True),
+        ])
+        runner.advance()
+        QTest.qWait(800)
+        self.assertFalse(runner.is_active())
+        self.assertIn("test_chapter", self.saved.call_args[0][0]["done_chapters"])
+
+    # タブ番号は「タブバーを受けて番号を返すもの」でも指せる (§5.4)
+    def test_callable_tab_index(self):
+        from PySide6.QtWidgets import QTabWidget
+        tabs = QTabWidget(self.window)
+        tabs.addTab(QWidget(), "1 枚目")
+        tabs.addTab(QWidget(), "2 枚目")
+        tabs.show()
+        QApplication.processEvents()
+        registry.register("t.tab_bar", tabs.tabBar())
+        runner = self._start([
+            chapters.Step(keys=("t.tab_bar",), title=lambda: "タブ",
+                          body=lambda: "本文", tab_index=lambda bar: 1),
+        ])
+        expected = tabs.tabBar().tabRect(1)
+        self.assertEqual(runner._overlay.hole().width(),
+                         expected.width() + 2 * self.settings["tutorial"]["overlay"]["hole_padding_px"])
 
     # 窓の大きさが変わってもオーバーレイが窓いっぱいに追う (§5.3)
     def test_overlay_follows_window_resize(self):

@@ -13,11 +13,7 @@
 import copy
 import os
 
-from ...settings.settings_window import (
-    DEFAULT_SETTINGS,
-    save_tutorial_option,
-    save_tutorial_state,
-)
+from ...settings.settings_window import DEFAULT_SETTINGS, save_tutorial_state
 from ...utils.logger import get_logger
 
 _logger = get_logger(__name__)
@@ -207,20 +203,6 @@ def reset(settings):
     state = copy.deepcopy(DEFAULT_SETTINGS["tutorial"]["state"])
     _logger.info("チュートリアル: 進行状態を初期化しました")
     return _commit(settings, state)
-
-
-# 初回の自動表示を切り替える (設定タブのチェック / resolve §7)
-#
-# 画面の「保存」を待たずにその場で書く。手元の settings へも反映して、
-# 同じ設定を見ている他の画面と食い違わないようにする。
-def set_auto_start(settings, enabled):
-    value = bool(enabled)
-    save_tutorial_option("auto_start", value)
-    section = (settings or {}).get("tutorial")
-    if isinstance(section, dict):
-        section["auto_start"] = value
-    _logger.info("チュートリアル: 自動表示を %s にしました", "ON" if value else "OFF")
-    return value
 
 
 # 章の表示状態を返す ("done" / "pending" / "todo")。設定タブの一覧で使う。

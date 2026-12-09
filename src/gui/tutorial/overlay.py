@@ -170,6 +170,15 @@ class _Bubble(QWidget):
         self.image_label.show()
 
 
+# 矩形を窓の中へ寄せる (大きさは変えない / §5.1)
+def _clamp_into(rect, area, margin):
+    left = min(max(rect.left(), area.left() + margin),
+               max(area.right() - rect.width() - margin, area.left()))
+    top = min(max(rect.top(), area.top() + margin),
+              max(area.bottom() - rect.height() - margin, area.top()))
+    return QRect(left, top, rect.width(), rect.height())
+
+
 class TutorialOverlay(QWidget):
 
     next_requested = Signal()
@@ -242,14 +251,23 @@ class TutorialOverlay(QWidget):
             )
             spot = None
             for left, top in candidates:
-                rect = QRect(left, top, size.width(), size.height())
-                if area.contains(rect):
+                # 候補の「関係ない方の軸」は窓の中へ寄せてから判定する。
+                # 例えば「上」の候補は高さが足りているかが肝心で、
+                # 左右へはみ出しているだけなら寄せれば使える (S8 で直した)。
+                rect = _clamp_into(QRect(left, top, size.width(), size.height()),
+                                   area, self._margin)
+                if area.contains(rect) and not rect.intersects(self._hole):
                     spot = rect
                     break
             if spot is None:
-                # どこにも収まらない (穴が大きい) ときは窓の中へ押し込む
-                spot = QRect(x, self._hole.bottom() + self._margin,
-                             size.width(), size.height())
+                # 穴が大きくてどこにも逃げられない。上下で広い方へ寄せる
+                # (真ん中に置くと、見せたいものを吹き出しで隠してしまう)
+                above = self._hole.top() - area.top()
+                below = area.bottom() - self._hole.bottom()
+                top = (area.top() + self._margin if above >= below
+                       else area.bottom() - size.height() - self._margin)
+                spot = _clamp_into(QRect(x, top, size.width(), size.height()),
+                                   area, self._margin)
         else:
             spot = QRect(area.center().x() - size.width() // 2,
                          area.center().y() - size.height() // 2,
@@ -328,6 +346,8 @@ class CoachRunner(QObject):
         self._timer.setInterval(
             max(int(self._cfg.get("follow_interval_ms", 200) or 200), 50))
         self._timer.timeout.connect(self._follow)
+        # これから開く画面を待てる時間 (§5.3 / 待っても現れなければその段を飛ばす)
+        self._wait_ms = max(int(self._cfg.get("target_wait_ms", 2000) or 0), 0)
 
     # 章を始める。出せる段が 1 つも無ければ False を返して何もしない。
     def start(self):
@@ -404,23 +424,49 @@ class CoachRunner(QObject):
     # 内部
     # ------------------------------------------------------------------
 
-    # index 以降で**出せる**最初の段を出す。出せる段が無ければ False。
-    def _show_from(self, index):
+    # index 以降で**出せる**最初の段を出す。
+    #
+    # 戻り値は「この先の段取りを引き受けたか」である。待ちを仕掛けた場合も True を返す
+    # (章はまだ終わっていない)。出せる段が 1 つも無ければ False。
+    def _show_from(self, index, waited_ms=0):
         position = max(int(index), 0)
         while position < len(self._steps):
             step = self._steps[position]
             resolved = self._resolve(step)
             if resolved is None:
+                # これから開く画面の段は少しだけ待つ (設定画面など / §5.3)
+                if step.wait and waited_ms < self._wait_ms:
+                    self._wait_for_target(position, waited_ms)
+                    return True
                 _logger.info("チュートリアル: 対象が無いため段を飛ばしました (%s 段 %d / %s)",
                              self._chapter, position + 1,
                              ",".join(step.keys) or "-")
                 position += 1
+                waited_ms = 0
                 continue
             window, hole = resolved
             self._index = position
             self._show_step(step, window, hole)
             return True
         return False
+
+    # 対象が現れるのを待つ (現れなければ諦めてその段を飛ばす)
+    #
+    # 待っているあいだは前の段のオーバーレイを隠す。開こうとしている画面の
+    # 裏で古い吹き出しが残っていると、何を見ればよいのか分からなくなる。
+    def _wait_for_target(self, position, waited_ms):
+        if self._overlay is not None:
+            self._overlay.hide()
+        self._timer.stop()
+        step_ms = max(int(self._timer.interval()), 50)
+
+        def retry():
+            if not self._active:
+                return
+            if not self._show_from(position, waited_ms + step_ms):
+                self._complete()
+
+        QTimer.singleShot(step_ms, retry)
 
     # 段の対象を探す (→ (窓, 窓座標の矩形) / 出せないなら None)
     #
@@ -460,14 +506,35 @@ class CoachRunner(QObject):
     def _widget_rect(self, widget, step, host):
         try:
             rect = widget.rect()
-            if step.tab_index is not None and hasattr(widget, "tabRect"):
-                tab_rect = widget.tabRect(int(step.tab_index))
+            index = self._tab_index(widget, step)
+            if index is not None and hasattr(widget, "tabRect"):
+                tab_rect = widget.tabRect(index)
                 if tab_rect.isValid() and not tab_rect.isEmpty():
                     rect = tab_rect
             top_left = widget.mapTo(host, rect.topLeft())
         except (AttributeError, RuntimeError):
             return None
         return QRect(top_left, rect.size())
+
+    # 穴を空けるタブの番号を決める (§5.4)
+    #
+    # 並びが環境で変わるタブ (ぼかしタブの有無で動く) のために、
+    # 段は「タブバーを受けて番号を返すもの」も持てる。
+    def _tab_index(self, widget, step):
+        index = step.tab_index
+        if index is None:
+            return None
+        if callable(index):
+            try:
+                index = index(widget)
+            except Exception:      # noqa: BLE001 (指せないなら部品ごと指す)
+                return None
+        if index is None:
+            return None
+        try:
+            return int(index)
+        except (TypeError, ValueError):
+            return None
 
     # 段を実際に出す
     def _show_step(self, step, window, hole):

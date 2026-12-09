@@ -46,9 +46,6 @@ class TutorialSettingsTabTest(unittest.TestCase):
         saved = mock.patch.object(state, "save_tutorial_state")
         self.saved = saved.start()
         self.addCleanup(saved.stop)
-        option = mock.patch.object(state, "save_tutorial_option")
-        self.option = option.start()
-        self.addCleanup(option.stop)
         registry.clear()
         self.addCleanup(registry.clear)
 
@@ -114,12 +111,11 @@ class TutorialSettingsTabTest(unittest.TestCase):
         self.assertIn(state.CHAPTER_CLIP,
                       self.saved.call_args[0][0]["pending_chapters"])
 
-    # 自動表示の切り替えはその場で保存する (画面の「保存」を待たない)
-    def test_auto_start_saves_immediately(self):
+    # 初回の自動表示 (tutorial.auto_start) は画面に出さない
+    # (2026-12-09 の判断。設定画面を見に来た時点でもう初回ではない)
+    def test_auto_start_is_not_on_the_screen(self):
         tab = self._tab()
-        tab.auto_start_check.setChecked(False)
-        self.option.assert_called_with("auto_start", False)
-        self.assertFalse(self.settings["tutorial"]["auto_start"])
+        self.assertFalse(hasattr(tab, "auto_start_check"))
 
     # 「最初からやり直す」は確認を 1 回出し、「はい」で初期へ戻す
     def test_reset_asks_once(self):
@@ -190,13 +186,14 @@ class SettingsWindowTabTest(unittest.TestCase):
         self.addCleanup(window.close)
         self.assertIsNone(window._tutorial_tab)
 
-    # 画面の「保存」でチェックが巻き戻らない (タブ側の現在値を採る)
-    def test_save_keeps_the_checkbox(self):
+    # 画面の「保存」はチュートリアルの設定を変えない (読み込んだ値のまま運ぶ)
+    def test_save_keeps_tutorial_settings(self):
         window = sw.SettingsWindow()
         self.addCleanup(window.close)
-        window._tutorial_tab.auto_start_check.setChecked(False)
+        loaded = copy.deepcopy(window._loaded_settings["tutorial"])
         collected = window._collect_settings()
-        self.assertFalse(collected["tutorial"]["auto_start"])
+        self.assertEqual(collected["tutorial"]["auto_start"], loaded["auto_start"])
+        self.assertEqual(collected["tutorial"]["enabled"], loaded["enabled"])
 
 
 if __name__ == "__main__":

@@ -35,8 +35,7 @@ h2.sec { font-size: 15px; font-weight: 600; margin: 34px 0 8px; }
 <div class="page-head">
   <h1>Stretheus 画面レイアウト (HTML / CSS 版)</h1>
   <p>
-    PySide6 で実装された 3 画面のデザイン・レイアウトを HTML/CSS へ置き換えたもの
-    (4・5 はまだ実装の無い<strong>設計案</strong>)。<br>
+    PySide6 で実装された画面のデザイン・レイアウトを HTML/CSS へ置き換えたもの。<br>
     色・角丸・余白は <code>src/gui/theme.py</code> のデザイントークンと QSS、
     寸法は <code>src/settings/setting.json</code> の実値をそのまま使っている。
     実装の変更ではなく、デザイン確認・共有のための資料。
@@ -77,21 +76,21 @@ h2.sec { font-size: 15px; font-weight: 600; margin: 34px 0 8px; }
     </a>
 
     <a class="card" href="tutorial_wizard.html">
-      <h2>4. 初回ウィザード (チュートリアル / 設計案)</h2>
+      <h2>4. 初回ウィザード (チュートリアル)</h2>
       <p>
         初めて起動したときだけ出る 4 段。ようこそ → ログイン (拒否可) →
         保存先 (プロジェクト / 出力 / 一時) → 2 つの用途。どの段でもスキップできる。
       </p>
-      <span class="src">docs/request/ver15/resolve.md §6 (未実装)</span>
+      <span class="src">src/gui/tutorial/wizard.py</span>
     </a>
 
     <a class="card" href="tutorial_coach.html">
-      <h2>5. コーチマーク (チュートリアル / 設計案)</h2>
+      <h2>5. コーチマーク (チュートリアル)</h2>
       <p>
         本物の画面を暗転し、説明する部品だけ穴を空けて吹き出しを添える。
-        穴の内側は実際に押せる。クリップ用 / アーカイブ用 / 設定 / Timeline の章。
+        穴の内側は実際に押せる。クリップ用 / アーカイブ用 / 設定 / Timeline / 切り抜き編集の 5 章。
       </p>
-      <span class="src">docs/request/ver15/resolve.md §4.2 / §5 (未実装)</span>
+      <span class="src">src/gui/tutorial/overlay.py / chapters.py</span>
     </a>
   </div>
 

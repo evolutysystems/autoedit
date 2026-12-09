@@ -5,7 +5,7 @@
         "opening_enabled": false,
         "ending_video": "",
         "ending_enabled": false,
-        "output_directory": "",
+        "output_directory": "D:/stretheus/output",
         "auto_update_check": true,
         "work_directory": "",
         "min_free_space_gb": 20,
@@ -211,7 +211,7 @@
     },
     "timeline": {
         "enabled": true,
-        "project_dir": "",
+        "project_dir": "D:/stretheus/project",
         "project_suffix": ".timeline.json",
         "autosave_sec": 0,
         "keep_project_file": true,
@@ -881,11 +881,16 @@
         "version": 1,
         "manual_url": "",
         "state": {
-            "wizard_done": false,
+            "wizard_done": true,
             "skipped": false,
-            "done_chapters": [],
-            "pending_chapters": [],
-            "seen_version": 0
+            "done_chapters": [
+                "clip"
+            ],
+            "pending_chapters": [
+                "timeline",
+                "archive_timeline"
+            ],
+            "seen_version": 1
         },
         "chapters": {
             "clip": true,
@@ -906,7 +911,8 @@
                 "Enter",
                 "Right"
             ],
-            "skip_key": "Escape"
+            "skip_key": "Escape",
+            "target_wait_ms": 2000
         },
         "wizard": {
             "width_px": 720,

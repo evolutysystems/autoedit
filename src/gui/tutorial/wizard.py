@@ -270,7 +270,7 @@ class TutorialWizard(QDialog):
         layout.addStretch(1)
         layout.addWidget(self._paragraph(tr(
             "ログインしなくても編集と書き出しはできます。"
-            "そのあいだはこの端末ぶんのポイントを使います。\n"
+            "その間はこの端末分のポイントを使います。\n"
             "残高が足りないときは透かし入りの出力になり、書き出す前に確認が出ます。\n"
             "あとからログインする場所: メイン画面右上、または設定 → アカウント。"), note=True))
         return page

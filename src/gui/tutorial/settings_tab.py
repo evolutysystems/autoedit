@@ -1,9 +1,13 @@
 # 設定画面の「チュートリアル」タブ (docs/request/ver15/resolve.md §7)
 #
 # 要望「設定画面に配置するチュートリアル画面から再度チュートリアルを行える」に対応する。
-#   ・はじめて使うときに自動で表示する (tutorial.auto_start) の切り替え
 #   ・章ごとの一覧 (章名 / 対象画面 / 状態 / ボタン)
 #   ・最初からやり直す (state.reset)
+#
+# 初回の自動表示 (tutorial.auto_start) は**画面に出さない** (2026-12-09 / 利用者の判断)。
+# 初めて使う人のための仕組みであり、設定画面を見に来た時点でもう初回ではないため、
+# 切り替えを置いても使い道が無い。配布後に止める必要が出たときのために
+# setting.json のキーだけは残してある (§8)。
 #
 # 状態は**画面の「保存」を待たずにその場で書く** (resolve §2.4 D3)。
 # 設定画面を開いたままチュートリアルが進んでも消えないよう、書き込みは
@@ -14,7 +18,6 @@
 from PySide6.QtCore import QTimer, Qt
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
-    QCheckBox,
     QFrame,
     QGridLayout,
     QHBoxLayout,
@@ -65,10 +68,6 @@ class TutorialSettingsTab(QWidget):
         theme.mark_note(note)
         root.addWidget(note)
 
-        self.auto_start_check = QCheckBox(tr("はじめて使うときに自動で表示する"))
-        self.auto_start_check.toggled.connect(self._on_auto_start_toggled)
-        root.addWidget(self.auto_start_check)
-
         line = QFrame()
         line.setFrameShape(QFrame.HLine)
         line.setFrameShadow(QFrame.Plain)
@@ -118,9 +117,6 @@ class TutorialSettingsTab(QWidget):
     # 進行状態を読み直して貼り替える (章が終わるたび・この画面を開くたび)
     def reload(self):
         cfg = state.config(self._settings)
-        self.auto_start_check.blockSignals(True)
-        self.auto_start_check.setChecked(bool(cfg.get("auto_start", True)))
-        self.auto_start_check.blockSignals(False)
         url = str(cfg.get("manual_url", "") or "").strip()
         self.manual_button.setVisible(bool(url))
         self._rebuild_rows()
@@ -201,10 +197,6 @@ class TutorialSettingsTab(QWidget):
     # ------------------------------------------------------------------
     # 操作
     # ------------------------------------------------------------------
-
-    # 自動表示の切り替え (その場で保存する / §7)
-    def _on_auto_start_toggled(self, checked):
-        state.set_auto_start(self._settings, checked)
 
     # ウィザードを開く
     def _on_open_wizard(self):
