@@ -126,6 +126,20 @@ DEFAULT_AI = {
         # これより短い同一シーンは**意図的な使い回し**として残す。
         "dedupe": {"enabled": True, "min_sec": 120, "eps_sec": 0.05,
                    "overlap_ratio": 0.5},
+        # シーン単位の「無音カットしない」(A1 / ver18 resolve1 §2)。
+        # 利用者が「カットせず残して」と言った場面を構成が印として返し、
+        # 保護区間 (keeps) へ合流させて silence_cutter まで運ぶ。
+        "no_cut": {
+            # false = 従来どおり (印を無視する)
+            "enabled": True,
+            # false = 指示 (fixed) 由来だけを no_cut にする (§2.3 の ②を止める)
+            "by_plan": True,
+            # 総量の上限 (V18)。0 = その出力先の max_sec を上限に使う
+            "max_total_sec": 0,
+        },
+        # 完成尺の下限に届かないとき機械が候補から埋める (C3-2 / ver18 §7.2)。
+        # false = レビューの指摘だけ (ver17 の挙動)
+        "fill_min_sec": True,
     },
     "sounds": {"enabled": True, "presets": {}},
     "review": {
@@ -151,6 +165,11 @@ DEFAULT_AI = {
         #   machine … 方式 A のまま (従来の挙動)
         # **どのモードでも方式 A の採点は走る。** 設定で呼び分けるだけで消さない。
         "scoring_mode": "ai_only",
+        # ai_only を使うのに必要な山の件数 (C1-1 / ver18 resolve1 §5.1)。
+        # これを下回る実行では blend へ縮退させ、機械の点を捨てない
+        # (12-05 は 3 時間で山 2 件、12-07 は 2 時間半で山 1 件だった)。
+        # 0 = 縮退しない (ver17 と同じ挙動)。
+        "min_moments_for_ai_only": 3,
         # blend のときに採点へ混ぜる比率。0 なら従来どおり混ぜない。
         # 0.5 は利用者の指示 (2026-11-26 / resolve3.md §4)。
         # 0.3 を実測で決めた経緯は docs/AiEditor/resolve2.md §14.2
@@ -223,6 +242,18 @@ DEFAULT_AI = {
                 "決勝": ["race", "final", "feature race"],
                 "スプリント": ["sprint"],
                 "フリー走行": ["practice", "free practice", "fp1", "fp2", "fp3"],
+            },
+            # 場面の**状態**を表す語 → 地図の kind (ver18 resolve1 §4.1)。
+            # 「予選」は見出し (label) に当たるが「運転シーン」は当たらないため、
+            # 見出しで外れたときに引く表を持つ。{} で従来どおり missing へ。
+            # 語は**章の名前の部分文字列になりにくい形**で持つ
+            # (「レース」だと「フィーチャーレース決勝」が全プレイ区間に当たる)。
+            "state_words": {
+                "match": ["運転", "走行", "走って", "コクピット", "車載",
+                          "プレイ中", "試合中", "レース中", "操作して"],
+                "talk": ["雑談", "トーク", "振り返り"],
+                "menu": ["メニュー", "待機", "準備中"],
+                "replay": ["リプレイ", "観戦"],
             },
         },
     },
@@ -310,6 +341,94 @@ def source_sec(output_sec, kept_ratio=1.0):
         kept = 1.0
 
     return value / max(min(kept, 1.0), MIN_KEPT_RATIO)
+
+
+# EditPlan の出力尺を見積もる (C3-1 / ver18 resolve1 §7.1)
+#
+#   no_cut のシーン      … 素材の秒がそのまま出る (×1.0)
+#   保護に覆われた部分   … そのまま出る (×1.0)
+#   それ以外             … 機械の残存率 (kept) を掛ける
+#
+# `source_sec(min_sec, kept)` は「全部が同じ比率で縮む」前提で、2026-12-06 の
+# 実測では plan の実際の残り方 0.54 に対し 0.62 で見ていた
+# (= 下限の判定が 200s ぶん甘い)。**`source_sec` は消さない** (他の呼び出しと
+# 切り戻しのため)。こちらは出力秒どうしで比べるときに使う。
+#
+# scenes : EditPlan / 構成の区間 [{"source_start","source_end","no_cut"}]
+# keeps  : 保護区間 [{"start","end"}] または [(start, end)]
+def plan_output_sec(scenes, keeps=None, kept_ratio=1.0):
+    pairs = []
+    for item in keeps or []:
+        if isinstance(item, dict):
+            low = float(item.get("start", 0.0) or 0.0)
+            high = float(item.get("end", 0.0) or 0.0)
+        else:
+            low, high = float(item[0]), float(item[1])
+        if high > low:
+            pairs.append((low, high))
+    try:
+        kept = float(kept_ratio or 1.0)
+    except (TypeError, ValueError):
+        kept = 1.0
+    kept = max(min(kept, 1.0), MIN_KEPT_RATIO)
+    total = 0.0
+    for scene in scenes or []:
+        start = float(scene.get("source_start", scene.get("start", 0.0)) or 0.0)
+        end = float(scene.get("source_end", scene.get("end", 0.0)) or 0.0)
+        length = max(end - start, 0.0)
+        if length <= 0:
+            continue
+        if bool(scene.get("no_cut")):
+            total += length
+            continue
+        covered = min(sum(max(min(end, high) - max(start, low), 0.0)
+                          for low, high in pairs), length)
+        total += covered + (length - covered) * kept
+
+    return round(total, 3)
+
+
+# ---- シーン単位の「無音カットしない」(A1 / ver18 resolve1 §2) --------------
+
+# `scenes[].no_cut` の印を効かせるか。false で ver17 と同じ動きへ戻る。
+def no_cut_enabled(settings):
+    return bool(_no_cut_cfg(settings).get("enabled", True))
+
+
+# 構成 (AI) の判断でも no_cut を立てさせるか (§2.3 の ②)。
+# false にすると `fixed` 由来 = 利用者の指示だけが no_cut になる。
+def no_cut_by_plan(settings):
+    return bool(_no_cut_cfg(settings).get("by_plan", True))
+
+
+# no_cut の総量の上限 (V18 / §2.4)。
+#
+# 0 (既定) なら**その出力先の max_sec** を使う。no_cut は尺に直接効く
+# (1 秒の素材が 1 秒の出力になる) ため、歯止めを 1 つ置く。
+def no_cut_max_total_sec(settings, target=None):
+    limit = _non_negative_int(_no_cut_cfg(settings).get("max_total_sec"), 0)
+    if limit > 0:
+        return float(limit)
+    plan = ai_config(settings)["plan"]
+    section = plan.get(str(target or "")) if isinstance(plan, dict) else None
+    if isinstance(section, dict):
+        return float(_non_negative_int(section.get("max_sec"), 0))
+
+    return 0.0
+
+
+def _no_cut_cfg(settings):
+    plan = ai_config(settings)["plan"]
+    cfg = plan.get("no_cut") if isinstance(plan, dict) else None
+
+    return cfg if isinstance(cfg, dict) else {}
+
+
+# 完成尺の下限に届かないとき機械が候補から埋めるか (C3-2 / §7.2)。
+def fill_min_sec(settings):
+    plan = ai_config(settings)["plan"]
+
+    return bool(plan.get("fill_min_sec", True)) if isinstance(plan, dict) else True
 
 
 # 開発用の直接呼び出しか (§6.5)。配布では false。

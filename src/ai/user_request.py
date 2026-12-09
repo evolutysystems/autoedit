@@ -314,6 +314,33 @@ def length_error(text, settings=None, cfg=None):
               limit=limit, length=length)
 
 
+# 「残す」系の語を含むのに spans が 0 件か (ver18 resolve1 §3.2)
+#
+# 受付が settings / text_rules へ寄せたときに**利用者へ気付かせる**ためだけに使う。
+# **AI は呼ばない。原文の文字だけで判定する。** 判定を間違えても害は無い
+# (出るのは注意の 1 行だけ)。
+#
+# 2026-12-05 と 12-07 の実行では「カットせず残して」が区間 0 件に読み替えられ、
+# それが画面にも記録にも出ないまま 1 時間 40 分の工程が回った。
+_KEEP_WORDS = ("残し", "残す", "フルで", "全部使", "カットせず", "カットしない",
+               "切らず", "切らない", "そのまま", "ノーカット")
+
+
+def looks_like_span_request(text, spans):
+    if spans:
+        return False
+    folded = str(text or "")
+
+    return any(word in folded for word in _KEEP_WORDS)
+
+
+# 上の警告で見せる 1 行 (画面とログで同じ文を使う)
+def span_request_hint():
+    return tr("「残す」という指示に見えますが、区間としては取れていません。"
+              "場面の名前 (例: 予選 / スプリント決勝) か"
+              "「試合中」「雑談中」のように書くと区間として取れます。")
+
+
 # ---- AI へ聞く (§4.2) ---------------------------------------------------
 
 # 指示を判定する。

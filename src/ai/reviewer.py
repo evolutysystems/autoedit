@@ -78,11 +78,13 @@ class ReviewResult:
 # provider  : None ならレビューしない (機械の検査だけ行う)
 # input_path: フレームを抜く元 VOD ("" なら画像なし)
 def review(plan, bundle, scenes, provider, settings, target, input_path="",
-           workdir="", report=None, extract=None, cancel_cb=None, fixed=None):
+           workdir="", report=None, extract=None, cancel_cb=None, fixed=None,
+           keeps=None):
     cfg = ai_config.ai_config(settings)["review"]
     report = report if report is not None else PlanReport()
+    # 保護区間を渡すと尺の見込みが実態に近づく (C3-1 / ver18 resolve1 §7.1)
     checks = qa_checks(plan, settings, target,
-                       getattr(bundle, "kept_ratio", 1.0))
+                       getattr(bundle, "kept_ratio", 1.0), keeps=keeps)
     current = copy.deepcopy(plan)
 
     if provider is None or not cfg.get("enabled"):
@@ -215,7 +217,11 @@ def _target_limits(settings, target, kept_ratio=1.0):
 
     return {"min_sec": ai_config.source_sec(values.get("min_sec"), kept_ratio),
             "max_sec": ai_config.source_sec(values.get("max_sec"), kept_ratio),
-            "max_scenes": int(values.get("max_scenes") or 0)}
+            "max_scenes": int(values.get("max_scenes") or 0),
+            # 出力尺のままの値 (C3-1 / ver18 resolve1 §7.1)。
+            # plan_output_sec と**出力秒どうしで**比べるために持つ
+            "out_min_sec": float(values.get("min_sec") or 0.0),
+            "out_max_sec": float(values.get("max_sec") or 0.0)}
 
 
 # ---- §12.2 機械で測れるものは機械で測る --------------------------------
@@ -224,25 +230,27 @@ def _target_limits(settings, target, kept_ratio=1.0):
 #
 # ここで測るのは時間と本数の話に限る (音量の実測は素材が要るため書き出し時の
 # 既存の検証に任せる / modules/loudness_normalizer)。
-def qa_checks(plan, settings, target, kept_ratio=1.0):
+def qa_checks(plan, settings, target, kept_ratio=1.0, keeps=None):
     limits = _target_limits(settings, target, kept_ratio)
     scenes = plan.get("scenes") or []
     checks = []
 
-    total = sum(float(scene["source_end"]) - float(scene["source_start"])
-                for scene in scenes)
-    if limits["max_sec"] and total > limits["max_sec"]:
+    # 尺は**出力秒どうしで**比べる (C3-1 / ver18 resolve1 §7.1)。
+    # 全長 1 本の残存率で割り戻す従来の見方は、no_cut と保護を持つ plan では
+    # 甘く出た (12-06 の実測: 実際の残り方 0.54 に対し 0.62 で見ていた)。
+    output = ai_config.plan_output_sec(scenes, keeps=keeps, kept_ratio=kept_ratio)
+    if limits["out_max_sec"] and output > limits["out_max_sec"]:
         checks.append(_check("duration", "major",
-                             "合計 {0:.1f} 秒が上限 {1:.0f} 秒を超えている".format(
-                                 total, limits["max_sec"])))
+                             "出力の見込み {0:.1f} 秒が上限 {1:.0f} 秒を超えている"
+                             .format(output, limits["out_max_sec"])))
     # 下限未達は **major**。minor にすると ai.review.min_severity=major で
     # 弾かれて誰も直さず、短い切り抜きがそのまま出る (2026-11-26 の実測:
     # 素材 192 秒 → 出力 102 秒 / resolve3.md §9)。
-    if limits["min_sec"] and total < limits["min_sec"]:
+    if limits["out_min_sec"] and output < limits["out_min_sec"]:
         checks.append(_check("duration", "major",
-                             "合計 {0:.1f} 秒が下限 {1:.0f} 秒に届いていない"
+                             "出力の見込み {0:.1f} 秒が下限 {1:.0f} 秒に届いていない"
                              "。シーンを増やすか区間を広げること".format(
-                                 total, limits["min_sec"])))
+                                 output, limits["out_min_sec"])))
 
     by_scene = {}
     for item in plan.get("subtitles") or []:

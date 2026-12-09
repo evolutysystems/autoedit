@@ -20,11 +20,13 @@ SOURCE_AUDIO = "audio"
 SOURCE_COMMENT = "comment"
 SOURCE_AI = "ai"
 
-# 保護区間の出どころ (ver17 resolve1 §4.4 / §5.3)。
+# 保護区間の出どころ (ver17 resolve1 §4.4 / §5.3 / ver18 resolve1 §2.2)。
 # category = ジャンル規則が作ったもの (総量の上限の対象)
 # request  = 利用者が名指しした区間 (上限の対象外 / 出力へ 1:1 で乗る)
+# plan     = 構成が no_cut の印を付けたシーン (同じく上限の対象外)
 ORIGIN_CATEGORY = "category"
 ORIGIN_REQUEST = "request"
+ORIGIN_PLAN = "plan"
 
 # イベントの種類 (ver15 resolve1 §5.1)。ジャンル別の規則の鍵と一致させる。
 KIND_REACTION = "reaction"
@@ -54,6 +56,10 @@ def label_of(kind):
         KIND_GOAL: tr("ゴール"),
         KIND_CRASH: tr("クラッシュ"),
         KIND_DANGER: tr("危険"),
+        # 出どころそのものが理由になるもの (ver17 §4.4 / ver18 §2.7)。
+        # 編集画面で「なぜ無音カットが掛かっていないか」が読めるようにする。
+        ORIGIN_REQUEST: tr("指示"),
+        ORIGIN_PLAN: tr("構成"),
     }
 
     return labels.get(kind, str(kind))
@@ -461,15 +467,31 @@ def _merge(spans, gap=0.0):
             for kind in span["kinds"]:
                 if kind not in last["kinds"]:
                     last["kinds"].append(kind)
+            # 畳む前の 1 件ずつを持ち歩く (ver18 resolve1 §6.2)。
+            # 候補として差し出すのはこの芯だけにする
+            last["parts"].extend(_parts_of(span))
             continue
         merged.append({"start": span["start"], "end": span["end"],
                        "score": span["score"], "labels": list(span["labels"]),
                        "kinds": list(span["kinds"]),
                        "count": int(span.get("count", 1)),
                        # 出どころ (ver17 resolve1 §4.4)。ここはジャンル規則の側
-                       "source": ORIGIN_CATEGORY})
+                       "source": ORIGIN_CATEGORY,
+                       # 畳む前の 1 件ずつ (ver18 resolve1 §6.2)
+                       "parts": _parts_of(span)})
 
     return merged
+
+
+# 畳む前の 1 件を「芯」の形へ (ver18 resolve1 §6.2)。
+# すでに parts を持っている要素 (2 度畳まれた場合) はそれを引き継ぐ。
+def _parts_of(span):
+    held = span.get("parts")
+    if held:
+        return [dict(part) for part in held]
+
+    return [{"start": float(span["start"]), "end": float(span["end"]),
+             "score": float(span.get("score", 0.0) or 0.0)}]
 
 
 def _total(ranges):
@@ -481,17 +503,91 @@ def protected_sec(ranges):
     return _total(ranges)
 
 
+# 保護区間のうち**候補に入った部分**だけを返す (C2-2 / ver18 resolve1 §6.4)
+#
+# 残存率の補正 (`adjust_kept_ratio`) は「保護された分は縮まない」という計算なので、
+# 候補の外にある保護を数えると出力の見込みが大きく外れる。C2 の後は保護の大半が
+# 候補の外へ出るため、ここで重なりだけを取る。戻り値は重なりを畳んだ区間の一覧。
+def clip_overlap(keeps, sections):
+    pairs = []
+    for item in sections or []:
+        if isinstance(item, dict):
+            low = float(item.get("start", 0.0) or 0.0)
+            high = float(item.get("end", 0.0) or 0.0)
+        else:
+            low, high = float(item[0]), float(item[1])
+        if high > low:
+            pairs.append((low, high))
+    cut = []
+    for item in keeps or []:
+        start = float(item.get("start", 0.0) or 0.0)
+        end = float(item.get("end", 0.0) or 0.0)
+        for low, high in pairs:
+            lap_start, lap_end = max(start, low), min(end, high)
+            if lap_end > lap_start:
+                cut.append((lap_start, lap_end))
+    cut.sort()
+    out = []
+    for start, end in cut:
+        if out and start <= out[-1]["end"]:
+            out[-1]["end"] = max(out[-1]["end"], end)
+            continue
+        out.append({"start": start, "end": end})
+
+    return out
+
+
 # 採点へ合流させる「強制セクション」の形へ直す (scoring.select_top_events の forced)
-def to_sections(ranges):
+#
+# cfg を受け、長い保護区間は**中の山の芯**だけを候補にする (ver18 resolve1 §6)。
+# cfg が無い / `candidate_from_events=false` のときは従来どおり丸ごと 1 件。
+#
+# **保護そのもののレンジは変わらない。** ここが変えるのは「機械が候補として
+# 差し出す形」だけで、無音カットを掛けない範囲は呼び出し側が持つ keeps のままである。
+def to_sections(ranges, cfg=None):
+    cfg = cfg if isinstance(cfg, dict) else {}
+    use_parts = bool(cfg.get("candidate_from_events", True))
+    cap = _coerce_sec(cfg.get("candidate_max_sec"), 300.0)
     sections = []
     for item in ranges or []:
-        if float(item["end"]) - float(item["start"]) <= _MIN_SECTION_SEC:
+        length = float(item["end"]) - float(item["start"])
+        if length <= _MIN_SECTION_SEC:
             continue
-        sections.append({"start": float(item["start"]), "end": float(item["end"]),
-                         "label": " / ".join(item.get("labels") or []),
-                         "kind": "keep"})
+        label = " / ".join(item.get("labels") or [])
+        if not use_parts or cap <= 0 or length <= cap or not item.get("parts"):
+            sections.append({"start": float(item["start"]), "end": float(item["end"]),
+                             "label": label, "kind": "keep"})
+            continue
+        # 点の高い芯から、合計が cap に収まるまで
+        picked = []
+        spent = 0.0
+        for part in sorted(item["parts"],
+                           key=lambda p: -float(p.get("score", 0.0) or 0.0)):
+            span = max(float(part["end"]) - float(part["start"]), 0.0)
+            if span <= _MIN_SECTION_SEC or spent + span > cap:
+                continue
+            picked.append({"start": float(part["start"]), "end": float(part["end"]),
+                           "label": label, "kind": "keep"})
+            spent += span
+        if not picked:
+            # 芯 1 件が cap を超えている: 丸ごとではなく**いちばん点の高い芯**を出す
+            best = max(item["parts"],
+                       key=lambda p: float(p.get("score", 0.0) or 0.0))
+            picked = [{"start": float(best["start"]), "end": float(best["end"]),
+                       "label": label, "kind": "keep"}]
+            spent = max(float(best["end"]) - float(best["start"]), 0.0)
+        sections.extend(picked)
+        _logger.info("保護区間 %.0f-%.0fs (%.0fs) は中の山 %.0fs だけを候補にします",
+                     float(item["start"]), float(item["end"]), length, spent)
 
     return sections
+
+
+def _coerce_sec(value, default):
+    try:
+        return max(float(value), 0.0)
+    except (TypeError, ValueError):
+        return float(default)
 
 
 # 利用者が名指しした区間 (fixed) を保護区間の形へ直す (ver17 resolve1 §4.4)
@@ -511,6 +607,34 @@ def from_fixed(fixed):
                     "labels": [label] if label else [],
                     "kinds": [ORIGIN_REQUEST], "count": 1,
                     "source": ORIGIN_REQUEST})
+
+    return out
+
+
+# EditPlan の no_cut シーンを保護区間の形へ直す (ver18 resolve1 §2.2)
+#
+# **出どころを 1 本に保つ**ための関数である。ver15 の keeps[] へ合流させ、
+# clip_writer(protect_ranges=…) → silence_cutter(protect=…) まで同じ道で運ぶ。
+# ジャンル規則の上限 (max_protect_sec / max_protect_ratio) は掛けない
+# (fixed と同じ扱い / ver17 resolve1 §5.3)。
+#
+# 2026-12-05 と 12-07 の構成 AI は plan.json の notes に
+# 「運転シーンは無音カットを行わずそのまま残す」と書けていたが、
+# **EditPlan にその置き場所が無かった**ため clip_writer まで届かなかった。
+def from_scenes(scenes):
+    out = []
+    for scene in scenes or []:
+        if not bool(scene.get("no_cut")):
+            continue
+        start = float(scene.get("source_start", 0.0) or 0.0)
+        end = float(scene.get("source_end", 0.0) or 0.0)
+        if end - start <= _MIN_SECTION_SEC:
+            continue
+        label = str(scene.get("id", "") or "")
+        out.append({"start": start, "end": end, "score": 0.0,
+                    "labels": [label] if label else [],
+                    "kinds": [ORIGIN_PLAN], "count": 1,
+                    "source": ORIGIN_PLAN})
 
     return out
 

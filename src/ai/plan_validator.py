@@ -156,7 +156,11 @@ def validate(plan, duration_sec=0.0, settings=None, target=None, materials=None,
     # **畳んだ後・尺を収める前**に行う (順番は error/20261204 §6.3 で固定)。
     # 先に差し戻すと、挿し直した区間が V17 で畳まれて消える順番が生まれる。
     scenes = _restore_fixed(scenes, fixed, duration, limits, report)
-    scenes = _fit_duration(scenes, limits, report)
+    # V20 「無音カットしない」の印を整える (ver18 resolve1 §2.3 / §2.4)。
+    # **差し戻しの後**に行う (差し戻したシーンにも印を書き戻すため)。
+    scenes = _fit_no_cut(scenes, fixed, limits, report)
+    # V10 の尺は出力秒で測る (保護を渡す / C3-1 / ver18 resolve1 §7.1)
+    scenes = _fit_duration(scenes, limits, report, keeps=keeps)
     for position, scene in enumerate(scenes):
         scene["order"] = position + 1
     normalized["scenes"] = scenes
@@ -488,6 +492,68 @@ def _fixed_pairs(fixed):
     return merged
 
 
+# V20 「無音カットしない」の印を整える (ver18 resolve1 §2.3 / §2.4)
+#
+# **検査の番号は設計書の V18 から V20 へ変えた。** V18 は ver17 の
+# `_restore_fixed` (指示の区間の差し戻し) がすでに使っている。
+#
+# 3 つを行う。**シーンは落とさない** (落とすのは印だけ = 尺が縮むだけ)。
+#   ① 指示 (fixed) に覆われたシーンへ印を**書き戻す**。ver17 の決定で fixed には
+#      もともと無音カットが掛からないので、画面と記録のために印を揃えるだけである。
+#   ② `by_plan=false` なら構成が立てた印を外す (A1 の効果を ① に限定する)。
+#   ③ 合計が上限を超えたら、**長いシーンから**印を外す。
+#      fixed 由来は対象外 (ver17 の決定 = fixed に上限を掛けない)。
+def _fit_no_cut(scenes, fixed, limits, report):
+    if not limits.get("no_cut_enabled", True):
+        # 印を丸ごと無視する (切り戻し / ai.plan.no_cut.enabled=false)
+        for scene in scenes:
+            scene["no_cut"] = False
+
+        return scenes
+    ranges = _fixed_pairs(fixed)
+    by_plan = bool(limits.get("no_cut_by_plan", True))
+    for index, scene in enumerate(scenes):
+        where = "scenes[{0}].no_cut".format(index)
+        start = float(scene.get("source_start", 0.0) or 0.0)
+        end = float(scene.get("source_end", 0.0) or 0.0)
+        # ① 指示に覆われているか (端まで入っているものだけを「覆われた」とする)
+        inside = any(low <= start and end <= high for low, high in ranges)
+        scene["no_cut_fixed"] = bool(inside)
+        if inside:
+            if not scene.get("no_cut"):
+                report.add("V20", where, schema.ACTION_DEFAULT, "fixed")
+            scene["no_cut"] = True
+            continue
+        # ② 構成の判断を許さない設定なら外す
+        if scene.get("no_cut") and not by_plan:
+            scene["no_cut"] = False
+            report.add("V20", where, schema.ACTION_DEFAULT, "by_plan")
+
+    # ③ 総量の上限。長いシーンから外す (印の無い分は機械の残存率で縮む)
+    cap = float(limits.get("no_cut_max_sec", 0.0) or 0.0)
+    if cap <= 0:
+        return scenes
+    order = sorted(
+        (index for index, scene in enumerate(scenes)
+         if scene.get("no_cut") and not scene.get("no_cut_fixed")),
+        key=lambda index: -_scene_sec(scenes[index]))
+    total = sum(_scene_sec(scene) for scene in scenes if scene.get("no_cut"))
+    for index in order:
+        if total <= cap:
+            break
+        scenes[index]["no_cut"] = False
+        total -= _scene_sec(scenes[index])
+        report.add("V20", "scenes[{0}].no_cut".format(index),
+                   schema.ACTION_DEFAULT, "max_total_sec")
+
+    return scenes
+
+
+def _scene_sec(scene):
+    return max(float(scene.get("source_end", 0.0) or 0.0)
+               - float(scene.get("source_start", 0.0) or 0.0), 0.0)
+
+
 # 挿し直すシーンの id (既存とぶつからない名前にする)
 def _fixed_id(scenes):
     used = {str(scene.get("id", "")) for scene in scenes}
@@ -500,7 +566,7 @@ def _fixed_id(scenes):
 
 
 # V10 合計尺と本数を上限へ収める。後ろの body から削り、山と入りは残す。
-def _fit_duration(scenes, limits, report):
+def _fit_duration(scenes, limits, report, keeps=None):
     kept = list(scenes)
     max_scenes = limits["max_scenes"]
     while max_scenes > 0 and len(kept) > max_scenes:
@@ -510,25 +576,35 @@ def _fit_duration(scenes, limits, report):
         report.add("V10", "scenes[{0}]".format(index), schema.ACTION_DROP, "max_scenes")
         kept.pop(index)
 
-    max_sec = limits["max_sec"]
+    # 尺は**出力秒どうしで**測る (C3-1 / ver18 resolve1 §7.1)。
+    # no_cut のシーンと保護に覆われた部分は縮まないため、素材秒へ割り戻す
+    # 従来の見方では収まっているように見えてしまう。
+    max_sec = float(limits.get("out_max_sec", 0.0) or 0.0)
+    ratio = float(limits.get("kept_ratio", 1.0) or 1.0)
     if max_sec <= 0:
         return kept
 
-    while _total_sec(kept) > max_sec and len(kept) > 1:
+    def output_of(items):
+        return ai_config.plan_output_sec(items, keeps=keeps, kept_ratio=ratio)
+
+    while output_of(kept) > max_sec and len(kept) > 1:
         index = _droppable_index(kept)
         if index is None:
             break
         report.add("V10", "scenes[{0}]".format(index), schema.ACTION_DROP, "max_sec")
         kept.pop(index)
 
-    over = _total_sec(kept) - max_sec
+    over = output_of(kept) - max_sec
     if over > 0 and kept and not kept[-1].get("fixed"):
         # 落とせる役割が無くなっても超えるときは最後のシーンの終わりを詰める。
         # **利用者が名指しした区間は詰めない** (ver17 resolve1 §7.3)。
         # 収まらないときは尺を超えたまま進み、§8 の確認で利用者が決める。
         last = kept[-1]
-        allowed = max(last["source_end"] - over, last["source_start"]
-                      + limits["min_clip_sec"])
+        # 詰める量は**素材秒**で要る。そのシーンが縮む比率で割り戻す
+        # (no_cut のシーンは 1:1、それ以外は残存率ぶんだけ出力へ効く)。
+        shrink = 1.0 if last.get("no_cut") else max(min(ratio, 1.0), 0.01)
+        allowed = max(last["source_end"] - over / shrink,
+                      last["source_start"] + limits["min_clip_sec"])
         if allowed < last["source_end"]:
             report.add("V10", "scenes[{0}]".format(len(kept) - 1),
                        schema.ACTION_CUT, "{0:.1f}".format(allowed))
@@ -714,10 +790,19 @@ def _limits(settings, cfg, plan, target, kept_ratio=1.0):
         "max_sec": ai_config.source_sec(_number(plan_cfg.get("max_sec"), 0.0),
                                         kept_ratio),
         "max_scenes": int(_number(plan_cfg.get("max_scenes"), 0.0)),
+        # 出力尺のままの上限と残存率 (C3-1 / ver18 resolve1 §7.1)。
+        # V10 を `plan_output_sec` で測るために持つ (no_cut と保護を 1.0 で数える)
+        "out_max_sec": _number(plan_cfg.get("max_sec"), 0.0),
+        "kept_ratio": float(kept_ratio or 1.0),
         # SE が無効なら登録済みでも適用しない (§16)。
         "presets": sounds_cfg.get("presets", {}) if sounds_cfg.get("enabled") else {},
         # V16 (保護区間を覆う) を行うか。既定 false = 行わない
         "cover_protect": bool(plan_all.get("cover_protect", False)),
+        # A1 シーン単位の「無音カットしない」(V20 / ver18 resolve1 §2.4)。
+        # 上限は**出力尺のまま**使う (no_cut の場面は素材の秒がそのまま出力になる)。
+        "no_cut_enabled": ai_config.no_cut_enabled(values),
+        "no_cut_by_plan": ai_config.no_cut_by_plan(values),
+        "no_cut_max_sec": ai_config.no_cut_max_total_sec(values, chosen),
         # V17 シーンの畳み込み
         "dedupe": bool(dedupe_cfg.get("enabled", True)),
         "dedupe_min_sec": _number(dedupe_cfg.get("min_sec"), 120.0),

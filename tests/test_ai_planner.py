@@ -83,7 +83,7 @@ class _Provider(AiProvider):
 
     def complete_json(self, request):
         self.calls.append(request)
-        kind = "plan" if request.cache_prefix_id == "plan-v2" else "edit"
+        kind = "plan" if request.cache_prefix_id == "plan-v3" else "edit"
         if kind in self._error_on:
             raise AiOfflineError("接続できません")
         result = self._video_plan if kind == "plan" else self._edit_plan
@@ -107,7 +107,7 @@ class BuildTest(unittest.TestCase):
 
         # EditPlan の前置きはテロップの扱い (subtitle_mode) で変わるため、
         # キャッシュの前方一致の鍵にもモードが入る (既定は key)。
-        self.assertEqual(["plan-v2", "edit_plan-v1-key"],
+        self.assertEqual(["plan-v3", "edit_plan-v2-key"],
                          [call.cache_prefix_id for call in provider.calls])
         self.assertEqual("plan", provider.calls[0].role)
         self.assertEqual(2, len(plan["scenes"]))
@@ -160,8 +160,11 @@ class BuildTest(unittest.TestCase):
         self.assertEqual([1, 2, 3], [row["scene_ref"] for row in payload["scenes"]])
         self.assertEqual([{"start": 105.0, "end": 108.0, "text": "やばい"}],
                          payload["scenes"][0]["transcript"])
-        # 同梱の既定 (出力尺)。残存率を渡していないので換算は 1.0 倍
-        self.assertEqual({"min_sec": 840.0, "max_sec": 1200.0, "max_scenes": 12},
+        # 同梱の既定 (出力尺)。残存率を渡していないので換算は 1.0 倍。
+        # no_cut_max_sec は A1 の上限 (ver18 resolve1 §2.4)。既定 0 = その
+        # 出力先の max_sec を使うため 1200.0 が入る
+        self.assertEqual({"min_sec": 840.0, "max_sec": 1200.0, "max_scenes": 12,
+                          "no_cut_max_sec": 1200.0},
                          payload["limits"])
 
     # min_sec / max_sec は**出力尺**。残存率で素材尺へ割り戻して渡す

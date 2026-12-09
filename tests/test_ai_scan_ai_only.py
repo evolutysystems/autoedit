@@ -153,10 +153,14 @@ def _cells(count=8, cell_sec=45.0):
     return rows
 
 
-def _settings(mode=None, weight=None):
+# floor は ai_only を使うのに必要な山の件数 (ver18 resolve1 §5.1)。
+# **ここは「モードの分岐」を見るテスト**なので既定で 0 (= 縮退しない) にし、
+# 山 1 件でも ai_only がそのまま効く形で検証する。
+# 縮退そのものは DegradeTest で見る。
+def _settings(mode=None, weight=None, floor=0):
     settings = {"archive": {"scoring": {"window_sec": 180, "slide_sec": 45,
                                         "top_n": 10}},
-                "ai": {"scan": {}}}
+                "ai": {"scan": {"min_moments_for_ai_only": floor}}}
     if mode is not None:
         settings["ai"]["scan"]["scoring_mode"] = mode
     if weight is not None:

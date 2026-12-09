@@ -180,7 +180,10 @@ class QaDurationTest(unittest.TestCase):
                             "source_end": float(total_sec)}],
                 "subtitles": [], "sounds": []}
 
-    # 素材 192 秒 (2026-11-26 の実測) は下限 1680 秒に届かない → major
+    # 素材 192 秒 (2026-11-26 の実測) は、残存率 0.5 なら出力 96.2 秒で
+    # 下限 840 秒に届かない → major。
+    # **ver18 からは出力秒どうしで比べる** (ver18 resolve1 §7.1)。
+    # 素材秒を下限へ割り戻す従来の見方は、no_cut と保護を持つ plan で甘く出た。
     def test_short_plan_is_major(self):
         checks = reviewer.qa_checks(self._plan(192.3), self._settings(),
                                     "youtube_long", 0.5)
@@ -188,22 +191,41 @@ class QaDurationTest(unittest.TestCase):
 
         self.assertTrue(duration, "尺の指摘が出る")
         self.assertEqual("major", duration[0]["severity"])
-        self.assertIn("1680", duration[0]["detail"])
+        self.assertIn("840", duration[0]["detail"])
+        self.assertIn("96.2", duration[0]["detail"])
 
-    # 換算後の下限を満たしていれば指摘しない
+    # 下限を満たしていれば指摘しない (素材 1700 秒 × 0.5 = 出力 850 秒)
     def test_long_enough_plan_has_no_check(self):
         checks = reviewer.qa_checks(self._plan(1700.0), self._settings(),
                                     "youtube_long", 0.5)
         self.assertEqual([], [c for c in checks if c["kind"] == "duration"])
 
-    # 上限も換算される (1200 秒 → 素材 2400 秒)
+    # 上限も出力秒で見る (素材 2500 秒 × 0.5 = 出力 1250 秒 > 1200 秒)
     def test_upper_bound_is_converted(self):
         checks = reviewer.qa_checks(self._plan(2500.0), self._settings(),
                                     "youtube_long", 0.5)
         duration = [c for c in checks if c["kind"] == "duration"]
 
         self.assertEqual("major", duration[0]["severity"])
-        self.assertIn("2400", duration[0]["detail"])
+        self.assertIn("1200", duration[0]["detail"])
+        self.assertIn("1250", duration[0]["detail"])
+
+    # no_cut のシーンは縮まないので出力秒がそのまま出る (ver18 resolve1 §7.1)
+    def test_no_cut_scene_counts_as_full_length(self):
+        plan = self._plan(900.0)
+        plan["scenes"][0]["no_cut"] = True
+        checks = reviewer.qa_checks(plan, self._settings(), "youtube_long", 0.5)
+
+        # 素材 900 秒がそのまま 900 秒の出力になるため下限 840 秒を満たす
+        self.assertEqual([], [c for c in checks if c["kind"] == "duration"])
+
+    # 保護に覆われた部分も縮まない (同)
+    def test_protected_part_counts_as_full_length(self):
+        checks = reviewer.qa_checks(self._plan(900.0), self._settings(),
+                                    "youtube_long", 0.5,
+                                    keeps=[{"start": 0.0, "end": 900.0}])
+
+        self.assertEqual([], [c for c in checks if c["kind"] == "duration"])
 
 
 class ShippedDefaultTest(unittest.TestCase):

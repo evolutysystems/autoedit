@@ -7,7 +7,7 @@
         "ending_enabled": false,
         "output_directory": "",
         "auto_update_check": true,
-        "work_directory": "",
+        "work_directory": "D:/work",
         "min_free_space_gb": 20,
         "cleanup_stale_work_hours": 24
     },
@@ -245,14 +245,17 @@
             "autosave_suffix": ".autosave.json",
             "recent_limit": 10,
             "recent": [
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2948678747.ai_youtube_shorts.timeline_vertical.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2948678747.ai_tiktok.timeline_vertical.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2940242055.ai_youtube_shorts.timeline_vertical.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2940242055.ai_tiktok.timeline_vertical.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108_vertical.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_youtube_shorts.timeline_vertical.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_tiktok.timeline_vertical.timeline.json"
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2939293108.ai_tiktok.timeline_vertical.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2948678747.ai_youtube_shorts.timeline_vertical.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2948678747.ai_tiktok.timeline_vertical.timeline.json"
             ],
             "archive_suffix": ".archive",
             "recent_archive": [
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2948678747.ai_youtube_long.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2940242055.ai_youtube_long.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938816056.ai_youtube_long.timeline.json"
             ],
             "keep_audio": true,
@@ -341,12 +344,12 @@
             "archive_graph_dock_redock_when_hidden": true,
             "remember_window_geometry": true,
             "window_geometry": {
-                "archive": "AdnQywADAAAAAAC9AAAAAAAAB34AAAR+AAAAvQAAAB8AAAd+AAAEfgAAAAAAAAAAB4AAAAC9AAAAHwAAB34AAAR+",
+                "archive": "AdnQywADAAAAAAbPAAAAVAAADGUAAAUtAAAGzwAAAHMAAAxlAAAFLQAAAAAAAAAADXAAAAbPAAAAcwAADGUAAAUt",
                 "clip": "AdnQywADAAAAAAWkAAAAuAAACqMAAAUeAAAFpAAAANcAAAqjAAAFHgAAAAAAAAAADXAAAAWkAAAA1wAACqMAAAUe"
             },
             "splitter_state": {
                 "archive": {
-                    "main": "AAAA/wAAAAEAAAACAAACLQAAAV4B/////wEAAAACAA==",
+                    "main": "AAAA/wAAAAEAAAACAAABowAAAc0B/////wEAAAACAA==",
                     "upper": "AAAA/wAAAAEAAAACAAADBgAAAwUB/////wEAAAABAA=="
                 },
                 "clip": {
@@ -355,7 +358,7 @@
                 }
             },
             "window_min_visible_px": 120,
-            "archive_dock_state": "AAAA/wAAAAD9AAAAAQAAAAIAAAasAAAA3PwBAAAAAfsAAAAiAGEAcgBjAGgAaQB2AGUAUwBjAG8AcgBlAEcAcgBhAHAAaAEAAAAAAAAGrAAAAG8A////AAAGrAAAA0YAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
+            "archive_dock_state": "AAAA/wAAAAD9AAAAAQAAAAIAAAWBAAAA3PwBAAAAAfsAAAAiAGEAcgBjAGgAaQB2AGUAUwBjAG8AcgBlAEcAcgBhAHAAaAEAAAAAAAAFgQAAAG8A////AAAFgQAAA6EAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
             "subtitle_color_swatch_width_px": 28,
             "subtitle_align_button_width_px": 56
         },
@@ -658,7 +661,16 @@
                 "normalize_weights": true
             },
             "feature_mode": "single_pass",
-            "target_mode": "remaining"
+            "target_mode": "remaining",
+            "coverage": {
+                "enabled": true,
+                "kinds": [
+                    "match"
+                ],
+                "min_segment_sec": 180,
+                "max_ratio": 0.3,
+                "max_total_sec": 1200
+            }
         },
         "markers": {
             "enabled": true,
@@ -905,7 +917,9 @@
             "only_kinds": [],
             "warn_ratio": 0.25,
             "warn_sec": 300,
-            "exclude_fixed": true
+            "exclude_fixed": true,
+            "candidate_from_events": true,
+            "candidate_max_sec": 300
         },
         "output": {
             "clip_prefix": "archive"
@@ -1173,7 +1187,7 @@
             ],
             "youtube_long": {
                 "min_sec": 840,
-                "max_sec": 1200,
+                "max_sec": 3600,
                 "max_scenes": 12
             },
             "youtube_shorts": {
@@ -1285,7 +1299,7 @@
                 "enabled": true,
                 "max_spans": 8,
                 "ask_ai": true,
-                "confirm": true,
+                "confirm": false,
                 "on_not_found": "ask",
                 "max_fixed_ratio": 0.8,
                 "apply_to": [

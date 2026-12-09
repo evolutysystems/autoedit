@@ -131,6 +131,7 @@ ACTION_DROP = "drop"          # その要素を落とした
 ACTION_SHIFT = "shift"        # 時刻をずらした
 ACTION_WRAP = "wrap"          # 折り返した / 詰めた
 ACTION_REFETCH = "refetch"    # 素材を取り直した
+ACTION_ADD = "add"            # 要素を足した (ver18 resolve1 §7.2 の下限の埋め)
 
 # 利用者の指示の判定 (ver16 resolve1 §4.3)
 REQUEST_EDIT = "edit"
@@ -404,6 +405,10 @@ def _normalize_scene(raw, index, notes, gain_low, gain_high):
         "crop": _crop_of(raw.get("crop"), notes, where + ".crop"),
         "zoom": _zoom_of(raw.get("zoom"), notes, where + ".zoom"),
         "gain_db": gain,
+        # 無音カットを掛けないシーン (ver18 resolve1 §2)。
+        # 利用者が「カットせず残して」と言った場面を構成が印として返す。
+        # 書かれなければ false = 従来と同一。
+        "no_cut": bool(raw.get("no_cut", False)),
     }
 
 
@@ -887,6 +892,9 @@ def normalize_video_plan(payload, target, max_reason_chars=DEFAULT_MAX_REASON_CH
             "end": _round_sec(end),
             "reason": _shortened(raw.get("reason"), max_reason_chars,
                                  notes, where + ".reason"),
+            # 無音カットを掛けない場面 (ver18 resolve1 §2)。
+            # EditPlan の scenes[].no_cut へ引き継がれる
+            "no_cut": bool(raw.get("no_cut", False)),
         })
     if not sections:
         raise AiPlanError(tr("構成案に使える区間がありません。"))
@@ -1202,6 +1210,50 @@ def normalize_genre(payload, choices=()):
     return {"genre": genre, "confidence": round(confidence, 3)}
 
 
+# 名指しの語を素材の地図へ当てる 2 段目の応答 (ver18 resolve1 §4.2)。
+#
+# 鍵が可変の辞書はスキーマで書けないため、**配列で受けて辞書へ畳む**。
+def resolve_spans_schema():
+    item = _obj({"value": {"type": "string"},
+                 "indexes": _array({"type": "integer", "minimum": 0})},
+                ("value", "indexes"))
+
+    return _obj({"matches": _array(item)}, ("matches",))
+
+
+# 2 段目の応答を {"語": [index, ...]} へ正規化する。
+#
+# ・`values` を渡すと、**聞いた語以外は捨てる** (AI に語を作らせない)。
+# ・`count` を渡すと、地図の件数の外を指す番号を捨てる (新しい秒を作らせない)。
+# ・当てはまりが空の語は鍵ごと落とす (missing のまま確認へ出す)。
+def normalize_resolved_spans(payload, values=(), count=0):
+    data = payload if isinstance(payload, dict) else {}
+    wanted = {str(name) for name in (values or [])}
+    limit = int(count or 0)
+    out = {}
+    for item in (data.get("matches") or []):
+        if not isinstance(item, dict):
+            continue
+        value = str(item.get("value", "") or "").strip()
+        if not value or (wanted and value not in wanted):
+            continue
+        picked = []
+        for index in (item.get("indexes") or []):
+            try:
+                number = int(index)
+            except (TypeError, ValueError):
+                continue
+            if number < 0 or (limit > 0 and number >= limit):
+                continue
+            if number not in picked:
+                picked.append(number)
+        if picked:
+            out.setdefault(value, []).extend(
+                number for number in picked if number not in out.get(value, []))
+
+    return out
+
+
 # 映像イベント検出 (ver15 resolve1 §6.3.3) の期待する応答。
 #
 # **スキーマはジャンルごとに変えない** (前置きと同じくキャッシュの前方一致に含まれる)。
@@ -1506,6 +1558,9 @@ def video_plan_schema(target=None, max_reason_chars=DEFAULT_MAX_REASON_CHARS):
         "start": _num(0),
         "end": _num(0),
         "reason": text_schema,
+        # 無音カットを掛けない場面 (ver18 resolve1 §2)。
+        # **required へは入れない** (書かれなければ false = 従来と同一)
+        "no_cut": {"type": "boolean"},
     }, ("role", "scene_ref", "start", "end", "reason"))
 
     direction = _obj({
@@ -1545,6 +1600,9 @@ def edit_plan_schema(target=None, max_reason_chars=DEFAULT_MAX_REASON_CHARS):
                   "y": _num(-1.0, 1.0)}, ("scale", "x", "y")),
             {"type": "null"}]},
         "gain_db": _num(GAIN_MIN_DB, GAIN_MAX_DB),
+        # 無音カットを掛けないシーン (ver18 resolve1 §2)。
+        # **required へは入れない** (書かれなければ false = 従来と同一)。
+        "no_cut": {"type": "boolean"},
     }, ("id", "source_start", "source_end", "role", "order", "reason"))
 
     subtitle = _obj({

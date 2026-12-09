@@ -23,8 +23,9 @@ _logger = get_logger(__name__)
 # 前置きを使い回す意思表示 (§6.4)。役と版が同じなら前方一致でキャッシュへ乗る。
 # **前置きを書き換えたら番号を上げる** (前方一致が変わるため)。
 # v2 = 固定区間 (fixed_sections) と優先順の規約を足した (ver17 §7.1)
-_CACHE_PLAN = "plan-v2"
-_CACHE_EDIT = "edit_plan-v1"
+# v3 = no_cut (無音カットを掛けない場面) の規約を足した (ver18 §2.5)
+_CACHE_PLAN = "plan-v3"
+_CACHE_EDIT = "edit_plan-v2"
 
 # ターゲットごとの用途 (重みの組 / §7.3)
 _USE_OF_TARGET = {
@@ -504,10 +505,17 @@ def fallback_edit_plan(bundle, scenes, video_plan, settings, target):
 def _limits(settings, target, kept_ratio=1.0):
     cfg = ai_config.ai_config(settings)["plan"]
     values = cfg.get(target) or {}
+    limits = {"min_sec": ai_config.source_sec(values.get("min_sec"), kept_ratio),
+              "max_sec": ai_config.source_sec(values.get("max_sec"), kept_ratio),
+              "max_scenes": int(values.get("max_scenes") or 0)}
+    # no_cut の総量の上限 (A1 / ver18 resolve1 §2.4)。
+    # **出力尺のまま渡す** (no_cut の場面は素材の秒がそのまま出力になるため、
+    # 割り戻すと二重に見積もることになる)。
+    if ai_config.no_cut_enabled(settings) and ai_config.no_cut_by_plan(settings):
+        limits["no_cut_max_sec"] = round(
+            ai_config.no_cut_max_total_sec(settings, target), 1)
 
-    return {"min_sec": ai_config.source_sec(values.get("min_sec"), kept_ratio),
-            "max_sec": ai_config.source_sec(values.get("max_sec"), kept_ratio),
-            "max_scenes": int(values.get("max_scenes") or 0)}
+    return limits
 
 
 def _transcript_in(bundle, start, end):
@@ -526,3 +534,97 @@ def _language(settings):
     value = str((settings or {}).get("subtitle", {}).get("language", "ja") or "ja")
 
     return "日本語" if value.startswith("ja") else value
+
+
+# ---- C3-2 完成尺の下限を機械が埋める (ver18 resolve1 §7.2) ----------------
+
+# 足したシーンの出どころ (記録と読み物で見分けられるようにする)
+ORIGIN_FILL = "fill"
+
+# 足したシーンに書く理由
+_FILL_REASON = "下限を満たすため機械が追加"
+
+
+# 完成尺の下限に届かない plan へ、候補の残りからシーンを足す。
+#
+# レビューの指摘 (`major`) は 12-05 に出ていたが**直らなかった** (AI の修正が
+# 適用できなかった)。AI の善意に任せるのをやめ、足りない分を機械が足す。
+#
+# ・足すのは**構成が使わなかった候補**だけ (新しい秒を作らない / prompts.PLAN と同じ規約)
+# ・点の高い順。role は "body"、order は末尾。reason は「下限を満たすため機械が追加」
+# ・`max_scenes` と `max_sec` を超えない。届かなければ届く範囲で終わる (無い物は足せない)
+# ・足したシーンには origin="fill" を付ける
+#
+# plan      : EditPlan (レビューの後 / scenes を書き換えて返す)
+# candidates: RankedScene の一覧 (scene_finder.top_scenes の結果)
+# keeps     : 保護区間 (出力尺の見積もりに使う)
+# 戻り値: (plan, 足した記録 [{"where","why"}])
+def fill_to_min(plan, candidates, settings, target, keeps=None, kept_ratio=1.0):
+    notes = []
+    values = ai_config.ai_config(settings)["plan"].get(target) or {}
+    min_sec = float(values.get("min_sec") or 0.0)
+    max_sec = float(values.get("max_sec") or 0.0)
+    max_scenes = int(values.get("max_scenes") or 0)
+    if min_sec <= 0 or not isinstance(plan, dict):
+        return plan, notes
+    scenes = list(plan.get("scenes") or [])
+    output = ai_config.plan_output_sec(scenes, keeps=keeps, kept_ratio=kept_ratio)
+    if output >= min_sec:
+        return plan, notes
+    before = output
+    # 点の高い順 (rank_score が無い縮退では base_score で並ぶ)
+    ordered = sorted(candidates or [],
+                     key=lambda scene: -(float(getattr(scene, "rank_score", 0.0) or 0.0)
+                                         or float(getattr(scene, "base_score", 0.0) or 0.0)))
+    for candidate in ordered:
+        if output >= min_sec:
+            break
+        if max_scenes and len(scenes) >= max_scenes:
+            break
+        start = float(getattr(candidate, "start", 0.0) or 0.0)
+        end = float(getattr(candidate, "end", 0.0) or 0.0)
+        if end - start <= 0:
+            continue
+        # すでに使われている区間とは重ねない (同じ素材を 2 回出さない)
+        if any(end > float(scene.get("source_start", 0.0) or 0.0)
+               and start < float(scene.get("source_end", 0.0) or 0.0)
+               for scene in scenes):
+            continue
+        added = {"id": _fill_id(scenes),
+                 "source_start": round(start, 3), "source_end": round(end, 3),
+                 "role": plan_schema.DEFAULT_SCENE_ROLE,
+                 "order": len(scenes) + 1,
+                 "reason": _FILL_REASON,
+                 "crop": None, "zoom": None, "gain_db": 0.0, "no_cut": False,
+                 "origin": ORIGIN_FILL}
+        grown = ai_config.plan_output_sec(scenes + [added], keeps=keeps,
+                                          kept_ratio=kept_ratio)
+        if max_sec > 0 and grown > max_sec:
+            # 上限を超えるものは足さない (次の候補を試す)
+            continue
+        scenes.append(added)
+        output = grown
+        notes.append({"where": "scenes[{0}]".format(len(scenes) - 1),
+                      "why": "fill {0:.1f}-{1:.1f}".format(start, end)})
+    if not notes:
+        return plan, notes
+    # 時間順に並べ直し、order を振り直す (話の流れを壊さない)
+    scenes.sort(key=lambda scene: float(scene.get("source_start", 0.0) or 0.0))
+    for position, scene in enumerate(scenes):
+        scene["order"] = position + 1
+    plan["scenes"] = scenes
+    _logger.info("下限の埋め: 出力見込み %.1fs → 施行 %d 件追加 → %.1fs (下限 %.0fs)",
+                 before, len(notes), output, min_sec)
+
+    return plan, notes
+
+
+# 足すシーンの id (既存とぶつからない名前にする)
+def _fill_id(scenes):
+    used = {str(scene.get("id", "")) for scene in scenes}
+    for number in range(1, len(scenes) + 2):
+        name = "fill{0}".format(number)
+        if name not in used:
+            return name
+
+    return "fill"

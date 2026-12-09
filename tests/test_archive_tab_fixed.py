@@ -47,6 +47,8 @@ if _QT_AVAILABLE:
         _confirm_fixed = archive_tab.ArchiveTabWidget._confirm_fixed
         _confirm_fixed_length = archive_tab.ArchiveTabWidget._confirm_fixed_length
         _raise_max_sec = archive_tab.ArchiveTabWidget._raise_max_sec
+        # 「残す」と言ったのに区間 0 件のときの注意 (ver18 resolve1 §3.2)
+        _warn_no_span = archive_tab.ArchiveTabWidget._warn_no_span
 
         def __init__(self, settings, directive=None):
             super().__init__()

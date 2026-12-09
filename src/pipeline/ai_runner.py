@@ -31,6 +31,7 @@ from ..ai import (context_builder, event_scan as ai_event_scan,
                   scene_scanner)
 from ..ai import config as ai_config
 from ..archive import clip_writer, config as archive_config, features as archive_features
+from ..archive import keep_events as archive_keep_events
 from ..archive import vod_rebase
 from ..archive import pipeline as archive_pipeline
 from ..archive import timeline_builder as archive_timeline
@@ -79,6 +80,9 @@ class AiRunResult:
         self.report_html = str(report_html or "")
         # reviewer.ReviewResult (レビューを回していなければ None)
         self.review = review
+        # 無音カットを掛けなかった秒 (A1 の効き / ver18 resolve1 §2)。
+        # run_plan が scenes[].no_cut から数えて入れる
+        self.no_cut_sec = 0.0
 
 
 # EditPlan を 1 本のプロジェクトへ落とす。
@@ -142,6 +146,19 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
     else:
         report.extend(checked.notes)
     scenes = validated["scenes"]
+
+    # 構成が「無音カットしない」と印を付けたシーン (ver18 resolve1 §2)。
+    # **保護区間へ合流させ、以降は ver15 と同じ道で運ぶ**
+    # (clip_writer(protect_ranges=…) → silence_cutter(protect=…))。
+    # 新しい経路を作らないことで、出どころが 1 本に保たれる。
+    no_cut_sec = 0.0
+    if ai_config.no_cut_enabled(settings):
+        plan_keeps = archive_keep_events.from_scenes(scenes)
+        if plan_keeps:
+            keeps = list(keeps or []) + plan_keeps
+            no_cut_sec = archive_keep_events.protected_sec(plan_keeps)
+            _logger.info("無音カットしないシーン: %d 件 / 合計 %.0fs (構成の指定)",
+                         len(plan_keeps), no_cut_sec)
 
     project_path = project_path or _default_project_path(settings, input_path, chosen)
     media_dir = media_dir or project_io.media_dir_path(
@@ -235,6 +252,8 @@ def run_plan(input_path, settings, plan, target=None, project_path="",
                          timeline=timeline, report=report, prepared=prepared,
                          media_dir=media_dir, stack=stack)
     result.base_path = base_path
+    # A1 の効き (実現度の記録へ / ver18 resolve1 §3.3)
+    result.no_cut_sec = no_cut_sec
 
     # ---- ⑦ 縦 (縦ターゲットのときだけ)
     if vertical and chosen in plan_schema.VERTICAL_TARGETS:
@@ -530,8 +549,20 @@ def run_ai(input_path, settings, provider=None, targets=None, analysis=None,
                 # 利用者が名指しした区間への trim / drop / reorder は採用しない
                 # (優先① / ver17 resolve1 §7.3)。出力先が apply_to の外なら参考扱い
                 fixed=(analysis.get("fixed") or []
-                       if _fixed_applies(settings, target) else []))
+                       if _fixed_applies(settings, target) else []),
+                # 保護区間 (尺の見込みを実態に近づける / ver18 resolve1 §7.1)
+                keeps=analysis.get("keeps") or [])
         plan = checked.plan
+        # 下限に届かないときは機械が候補から埋める (C3-2 / ver18 resolve1 §7.2)。
+        # **レビューの後**に行う (レビューが落としたシーンの後で測る必要がある)。
+        # 埋められないときは警告も出さずそのまま進む (素材が尽きている実行で
+        # 実行を失敗させる理由が無い)。
+        if ai_config.fill_min_sec(settings):
+            plan, filled = planner.fill_to_min(
+                plan, scene_finder.top_scenes(ranked), settings, target,
+                keeps=analysis.get("keeps") or [], kept_ratio=bundle.kept_ratio)
+            for note in filled:
+                report.add("V19", note["where"], plan_schema.ACTION_ADD, note["why"])
 
         run = run_plan(
             input_path, settings, plan, target=target, duration_sec=duration,
@@ -591,6 +622,15 @@ def _vod_meta(meta, source, analysis):
 # (判定の順序を持っているのは category 側であり、鍵もあちらで見る)。
 def classify_runner(settings, provider):
     return ai_genre_classify.classifier(settings, provider)
+
+
+# 文字で当たらなかった名指しの語を AI へ聞く関数 (ver18 resolve1 §4.2)。
+#
+# `archive.pipeline.analyze(resolve_missing=…)` へ渡す形で返す。
+# 設定 (`ai.request.spans.ask_ai`) が false のときと AI が使えないときは None
+# (= 従来どおり missing のまま確認ダイアログへ出る)。
+def span_resolver(settings, provider):
+    return request_spans.resolver(settings, provider)
 
 
 # 素材キャッシュの鍵 (docs/error/20261204/resolve.md R3)。
@@ -706,15 +746,20 @@ def _candidates_outside_fixed(candidates, fixed, settings):
     return kept
 
 
-# 指示の実現度を数えて残す (ver17 resolve1 §11)。
+# 指示の実現度を数えて残す (ver17 resolve1 §11 / ver18 resolve1 §3.3)。
 #
-# **1 本ごとに 6 つの数**をログ 1 行と `<project>.plan.json` の generated.request へ。
+# **1 本ごとに 9 つの数**をログ 1 行と `<project>.plan.json` の generated.request へ。
 # 「この指示がどれくらい実現できているかでソフトの価値が決まる」(利用者 2026-12-04)
-# ため、後から比べられる形で残す。指示が無い実行では何もしない。
+# ため、後から比べられる形で残す。
+#
+# **指示があった実行では必ず 1 行残す** (ver18 §3.3)。spans が 0 件 =
+# 受付が文や設定へ寄せてしまった実行こそ**いちばん測りたい失敗**であり、
+# ver17 の `if not fixed and not spans: return` はそれを丸ごと落としていた
+# (2026-12-05 / 12-07 の実行で 1 行も残らなかった)。
 def _record_achievement(run, plan, analysis, request, report, settings, target):
     fixed = list((analysis or {}).get("fixed") or [])
     spans = list(getattr(request, "spans", None) or [])
-    if not fixed and not spans:
+    if request is None:
         return
     notes = report.notes if report is not None else []
     restored = sum(1 for item in notes
@@ -723,7 +768,14 @@ def _record_achievement(run, plan, analysis, request, report, settings, target):
     scenes = (plan or {}).get("scenes") or []
     stats = request_spans.achievement(spans=spans, fixed=fixed, scenes=scenes,
                                       output=_timeline_ranges(run),
-                                      restored=restored)
+                                      restored=restored,
+                                      # 形 A へ落ちた文の指示 (ver18 §3.3)
+                                      rules=len(getattr(request, "rules", None) or []),
+                                      # 秒へ割り付けられなかった語
+                                      missing=len((analysis or {}).get(
+                                          "fixed_missing") or []),
+                                      # no_cut で無音カットを掛けなかった秒 (A1)
+                                      no_cut_sec=getattr(run, "no_cut_sec", 0.0))
     stats["target"] = str(target or "")
     _logger.info("%s", request_spans.achievement_line(stats))
     try:

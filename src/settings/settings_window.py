@@ -1373,6 +1373,17 @@ DEFAULT_SETTINGS = {
             #                   実測 259.5 秒 → 13.2 秒。結果は書き出しへも引き継ぐ。
             #   "per_cell"    : セルごとに volumedetect を呼ぶ (従来 / 切り戻し)
             "feature_mode": "single_pass",
+            # 素材の地図で候補を散らす (C1-2 / ver18 resolve1 §5.2)。
+            # 点の高い順に積むだけでは静かな本編が丸ごと落ちるため、
+            # 候補が 1 つも立っていない区間へ 1 本ずつ足す。費用 0。
+            # enabled=false で従来と完全に同じ候補になる
+            "coverage": {
+                "enabled": True,
+                "kinds": ["match"],
+                "min_segment_sec": 180,
+                "max_ratio": 0.3,
+                "max_total_sec": 1200,
+            },
             "method_a": {
                 "weights": {"emotion": 0.55, "comment": 0.45},
                 # R1 は音声のみのため loud/long_silence を使用 (他はML必要=後続)
@@ -1823,6 +1834,16 @@ DEFAULT_SETTINGS = {
             # 同じ区間になったシーンの畳み込み (V17 / 同 R2)
             "dedupe": {"enabled": True, "min_sec": 120, "eps_sec": 0.05,
                        "overlap_ratio": 0.5},
+            # シーン単位の「無音カットしない」(A1 / ver18 resolve1 §2)。
+            # 利用者が「カットせず残して」と言った場面を構成が印として返し、
+            # 保護区間へ合流させて silence_cutter まで運ぶ。
+            "no_cut": {
+                "enabled": True,        # false = 従来どおり (印を無視する)
+                "by_plan": True,        # false = 指示由来だけを no_cut にする
+                "max_total_sec": 0,     # 0 = その出力先の max_sec を上限に使う
+            },
+            # 下限未達を機械が候補から埋める (C3-2 / ver18 resolve1 §7.2)
+            "fill_min_sec": True,
         },
         # 回答 Q9: SE プリセットの既定は空 (登録まで適用しない)
         "sounds": {"enabled": True, "presets": {}},
@@ -1849,6 +1870,10 @@ DEFAULT_SETTINGS = {
             #   blend   … 方式 A と AI の点を ai_weight で混ぜる
             #   machine … 方式 A のまま (従来の挙動)
             "scoring_mode": "ai_only",
+            # ai_only を使うのに必要な山の件数 (C1-1 / ver18 resolve1 §5.1)。
+            # これを下回る実行では blend へ縮退させ、機械の点を捨てない。
+            # 0 = 縮退しない (ver17 と同じ挙動)
+            "min_moments_for_ai_only": 3,
             # blend のときに採点へ混ぜる比率。0 なら従来どおり混ぜない。
             # 0.5 は利用者の指示 (2026-11-26 / docs/AiEditor/resolve3.md §4)
             "ai_weight": 0.5,
@@ -1896,6 +1921,16 @@ DEFAULT_SETTINGS = {
                     "スプリント": ["sprint"],
                     "フリー走行": ["practice", "free practice", "fp1", "fp2",
                                "fp3"],
+                },
+                # 場面の**状態**を表す語 → 地図の kind (A3 / ver18 resolve1 §4.1)。
+                # 「予選」は見出しに当たるが「運転シーン」は当たらないため、
+                # 見出しで外れたときに引く表を持つ。{} で従来どおり missing へ
+                "state_words": {
+                    "match": ["運転", "走行", "走って", "コクピット", "車載",
+                              "プレイ中", "試合中", "レース中", "操作して"],
+                    "talk": ["雑談", "トーク", "振り返り"],
+                    "menu": ["メニュー", "待機", "準備中"],
+                    "replay": ["リプレイ", "観戦"],
                 },
             },
         },

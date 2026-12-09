@@ -3,6 +3,12 @@
 # 入力は「セル特徴の一覧」。1セル = slide_sec 秒の区間で、以下を持つ想定:
 #   {"start","end","mean_db","max_db","silence_ratio","w_count","comment_count"}
 # R1 の中核採点は torch 等を使わず、音量(mean/max)・無音率・コメントのみで採点する。
+#
+# ログは**覆いの一巡 (_cover_segments) の 1 行だけ**出す (ver18 resolve1 §5.2)。
+# 何件足したかは後から効果を測るのに要る数で、ここでしか分からない。
+from ..utils.logger import get_logger
+
+_logger = get_logger(__name__)
 
 
 # セル数と窓幅(セル数)からスライド窓(セル添字範囲)を生成する
@@ -337,6 +343,72 @@ def _merge_time_sections(clips):
     return merged
 
 
+# 素材の地図で候補を散らす (C1-2 / ver18 resolve1 §5.2)
+#
+# 点の高い順に積むだけでは、**静かな本編**が丸ごと落ちる
+# (2026-12-06 の実測: 6435-8325s に候補ゼロ。完成尺の 52% がそこから来た)。
+# 地図の区間 (kind=match 等) で候補ゼロのものへ、その中でいちばん点の高い窓を
+# 1 つ足す。長い区間から順に、予算まで。
+#
+# 地図が空 (経路 B / スイープ無効) のときは**何もしない** = 従来と同一。
+#
+# 戻り値: 足した窓の一覧 (呼び出し側が chosen へ繋ぐ)。
+def _cover_segments(scored, chosen, segments, cfg, banned, target_sec):
+    cfg = cfg if isinstance(cfg, dict) else {}
+    if not segments or not cfg.get("enabled", True):
+        return []
+    kinds = [str(kind) for kind in (cfg.get("kinds") or ["match"])]
+    min_seg = _coerce_float(cfg.get("min_segment_sec"), 180.0)
+    cap = _coerce_float(cfg.get("max_total_sec"), 1200.0)
+    ratio = _coerce_float(cfg.get("max_ratio"), 0.3)
+    budget = cap if target_sec <= 0 else min(cap, target_sec * ratio)
+    if budget <= 0:
+        return []
+    wanted = []
+    for piece in segments:
+        try:
+            start = float(piece.get("start", 0.0))
+            end = float(piece.get("end", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if str(piece.get("kind", "")) not in kinds or end - start < min_seg:
+            continue
+        wanted.append((start, end))
+    wanted.sort(key=lambda pair: pair[1] - pair[0], reverse=True)
+    added = []
+    spent = 0.0
+    empty = 0
+    for start, end in wanted:
+        if any(_overlaps(start, end, c["start"], c["end"])
+               for c in list(chosen) + added):
+            continue
+        empty += 1
+        best = best_window_for_range(scored, start, end)
+        if best is None:
+            continue
+        if any(_overlaps(best["start"], best["end"], low, high)
+               for low, high in banned):
+            continue
+        length = max(float(best["end"]) - float(best["start"]), 0.0)
+        if spent + length > budget:
+            continue
+        added.append(dict(best))
+        spent += length
+    if added:
+        _logger.info("地図で足した候補: %d 件 / %.0fs "
+                     "(kind=%s の %d 区間のうち %d 区間が候補ゼロだった)",
+                     len(added), spent, "/".join(kinds), len(wanted), empty)
+
+    return added
+
+
+def _coerce_float(value, default):
+    try:
+        return max(float(value), 0.0)
+    except (TypeError, ValueError):
+        return float(default)
+
+
 # 採点済み窓から重なりを避けて上位 top_n をイベントとして選び、
 # その中で時間が連続 or 重なるものは 1 つのクリップ(セクション)へ統合して返す。
 # 1) 高得点の窓を貪欲採用し、重なる窓を除外 → 連続する高得点窓群はピーク窓に代表される (§4.5)。
@@ -353,8 +425,12 @@ def _merge_time_sections(clips):
 #   0 超   … **点の高い順に積み、素材尺が目標に達したら終了する**。
 #            top_n は使わない (件数ではなく尺で決める)。
 #            素材が尽きれば目標未満で終わる (無い物は選べない)。
+# segments : 素材の地図 [{"start","end","label","kind"}] (ver17 resolve1 §3)。
+#   AI の採点スイープが同じ応答で返している。**渡さなければ結果は従来と同一。**
+# coverage : 覆いの一巡の設定 (archive.scoring.coverage / ver18 resolve1 §5.2)。
 def select_top_events(scored, top_n, clip_pad_sec, duration, forced=None,
-                      target_total_sec=0.0, avoid=None):
+                      target_total_sec=0.0, avoid=None,
+                      segments=None, coverage=None):
     # 同点は方式 A の点 (machine_total) で解く (resolve3 §3.2)。
     # ai_only では山に重ならない窓が**全て 0 点**になるため、ここが無いと
     # 残りの枠が時間順 (配信の冒頭から) で埋まってしまう。
@@ -384,6 +460,11 @@ def select_top_events(scored, top_n, clip_pad_sec, duration, forced=None,
             continue
         chosen.append(w)
         picked_sec += max(float(w["end"]) - float(w["start"]), 0.0)
+
+    # 覆いの一巡 (C1-2 / ver18 resolve1 §5.2)。
+    # **貪欲な積み上げのあと、パディングの前に 1 回だけ**回す。
+    chosen.extend(_cover_segments(scored, chosen, segments, coverage, banned,
+                                  target))
 
     # 時系列順に並べ、パディングを付与
     chosen.sort(key=lambda w: w["start"])

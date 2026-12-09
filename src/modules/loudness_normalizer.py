@@ -411,15 +411,53 @@ def _record_applied(info, stderr_tail, measured, cfg):
     if kind.lower() != "linear":
         # 線形で適用できなかった = True Peak 目標を守るためダイナミックへ落ちた。
         # 音の質感が変わるため、気付けるように警告を 1 行出す (F13)。
-        _logger.warning(
-            "線形で適用できずダイナミック処理が掛かりました (方式=%s)。"
-            "音の質感が変わります。loudness.target_tp を下げると線形で収まることがあります",
-            kind)
+        #
+        # **助言の向きは ver18 resolve1 §8 で直した。** loudnorm が線形を諦めるのは
+        # 線形ゲインを掛けると True Peak の目標を**超える**ときなので、
+        # `target_tp` を下げると条件はさらに厳しくなる (従来の文面は逆だった)。
+        _logger.warning("%s", _dynamic_advice(kind, measured, cfg))
         return
     if measured is not None and output_i is not None:
         # 線形 = 一定ゲイン。実ゲインは出力と入力の Integrated の差で確定する
         info["gain_db"] = float(output_i) - float(measured["input_i"])
         _logger.info("適用ゲイン: %+.2f dB (線形)", info["gain_db"])
+
+
+# ダイナミックへ落ちたときの助言を 1 行で作る (ver18 resolve1 §8)。
+#
+# 必要ゲイン = target_i - input_i、予測 TP = input_tp + 必要ゲイン。
+# どちらも測定パスの JSON に入っているので費用 0 で言える。
+#
+#   ・予測 TP が target_tp を超える = 線形を諦めた理由そのもの。
+#     `target_tp` を **0 へ近づける**と線形で収まることがある。
+#   ・予測 TP が 0 dBTP を超えるときは `target_tp` の話を書かない
+#     (上限 0 まで上げても届かないため)。残る道は `target_i` を下げることだけ。
+#
+# 測定値が無い実行 (1 パス適用など) では理由だけを述べて助言を省く。
+def _dynamic_advice(kind, measured, cfg):
+    head = ("線形で適用できずダイナミック処理が掛かりました (方式={0})。"
+            "音の質感が変わります。").format(kind)
+    try:
+        input_i = float(measured["input_i"])
+        input_tp = float(measured["input_tp"])
+        target_i = float(cfg["target_i"])
+        target_tp = float(cfg["target_tp"])
+    except (KeyError, TypeError, ValueError):
+        return head + "loudness.target_tp を 0 へ近づけるか、target_i を下げてください"
+    gain = target_i - input_i
+    predicted_tp = input_tp + gain
+    body = ("線形ゲイン {0:+.1f} dB / 予測 TP {1:+.1f} dBTP に対し "
+            "loudness.target_tp は {2:.1f} dBTP です。").format(
+                gain, predicted_tp, target_tp)
+    if predicted_tp > 0.0:
+        # target_tp の上限は 0。そこまで上げても予測 TP に届かない
+        tail = ("予測 TP が 0 dBTP を超えるため target_tp では収まりません。"
+                "loudness.target_i を下げると線形で収まります")
+    else:
+        tail = ("loudness.target_tp を 0 へ近づけるか、target_i を下げると"
+                "線形で収まります")
+
+    return head + body + tail
 
 
 # ------------------------------------------------------------------

@@ -576,6 +576,8 @@ Timeline
 | `archive.combine.enabled` | `true` | クリップを 1 本へ結合するか |
 | `archive.scoring.target_mode` | `remaining` | 候補の積み上げの目標尺を**残り枠**で決める (完成尺 − 利用者が名指しした区間 / 付録 B.10)。`absolute` で ver16 までの「完成尺そのまま」へ戻る |
 | `archive.keep_rules.exclude_fixed` | `true` | 名指しされた区間の中には保護区間を作らない (もう残るため)。総量の上限 (`max_protect_ratio`) も「全長 − 名指しの区間」で数える |
+| `archive.keep_rules.candidate_from_events` | `true` | **保護区間をそのまま候補にしない** (ver18 / 付録 B.11 の C2)。保護のレンジは 1 秒も変えず、機械が候補として差し出す形だけを変える。長い保護は中の山の芯だけを候補にする |
+| `archive.keep_rules.candidate_max_sec` | `300` | 1 本の保護から候補にする秒の上限 (同)。これ以下の保護は従来どおり丸ごと 1 件 |
 | `blur.enabled` / `blur.ui_enabled` | `true` / `false` | 機能そのものと、編集画面からの指定操作 |
 | `export.resolve.enabled` | `true` | Resolve 出力ボタンを出すか |
 | `telemetry.enabled` / `send_errors` | `true` / `false` | ログ送信の範囲 |
@@ -915,6 +917,8 @@ AI 編集の後に編集者が手で直した 1 本を実測し、工数がテ�
 | **R7** (ver15) | **配信カテゴリーの取得** (`archive/twitch_source.video_meta`)。`twitch-dl info --json` の 1 応答から `title` / `game` / `chapters` を読む (**追加の通信は 0 回**。画質一覧と同じ応答を使い回す)。タイトルとゲーム名は文字起こしの `initial_prompt` の種になり (`PipelineContext.vod_title` / `vod_game`)、固有名詞の誤認識が減る | `archive.category.enabled = false` |
 | **R8** (ver15) | **「必ず残す区間」の保護** (`archive/keep_events.py` + `silence_cutter.build_keep_segments(protect=…)`)。音の立ち上がり (D1) とコメントの急増 (D2) は **AI を使わずに** 効く。保護区間は候補へ必ず入り、その区間だけ無音カットを掛けない | `archive.keep_rules.enabled = false` / `archive.keep_rules.protect_silence_cut = false` / 既定の `apply_to = "ai_scan"` では**機械式採点だけの実行は従来と完全に同一** |
 | **R9** (ver17) | **候補の積み上げの目標尺を「残り枠」で決める** (`archive/pipeline.candidate_target_sec`)。利用者が名指しした区間が先に枠を取るため、機械式の候補は**完成尺 − その区間**だけ集める。名指しが無い実行 (= AI を使わない実行のすべて) では**従来と同一の値**になる | `archive.scoring.target_mode = "absolute"` |
+| **R10** (ver18) | **保護区間をそのまま候補にしない** (`archive/keep_events.to_sections(cfg=…)`)。繋がった保護が丸ごと候補になると、候補の秒数で決まる文字起こしの時間を食い潰す (2026-12-05 の実測: 保護 3449.0s が 候補の半分を占め、編集者には 3% しか使われなかった)。**保護のレンジは 1 秒も変えず**、候補として差し出すのは中の山の芯 (既定 300s まで) だけにする | `archive.keep_rules.candidate_from_events = false` |
+| **R11** (ver18) | **ラウドネスがダイナミックへ落ちたときの助言を直した** (`modules/loudness_normalizer._dynamic_advice`)。`loudnorm` が線形を諦めるのは線形ゲインで True Peak の目標を**超える**ときなので、`target_tp` を下げると条件はさらに厳しくなる (ver17 までの文面は向きが逆で 11 回出ていた)。必要ゲインと予測 TP を添え、予測 TP が 0 dBTP を超えるときは `target_i` を下げる道だけを書く | (文面だけ。切り戻しなし) |
 | R5 | コメント役割の折り返しを実効幅で行う (`キャンバス幅 − comment_margin_l − comment_margin_r − comment_bg_padding_px × 2 − 縁取り`)。配信者と同じ幅で折ると背景の箱から文字がはみ出す | `subtitle.wrap_mode = "length"` (従来の文字数折り返し) |
 
 `keep_segments` が連続している (無音を取り除いていない) 場合、R1 の実効の間は
@@ -1004,6 +1008,8 @@ R1' と R2' で使う設定は 3 つ。
 | `archive.keep_rules.merge_gap_sec` | `5.0` | この隙間以内は 1 区間へ繋ぐ |
 | `archive.keep_rules.warn_ratio` | `0.25` | 繋いだ 1 本がこの割合以上なら WARNING (落とさない / error 20261204 R4) |
 | `archive.keep_rules.warn_sec` | `300` | 繋いだ 1 本がこの秒以上なら WARNING (同上) |
+| `archive.keep_rules.candidate_from_events` | `true` | 長い保護は中の山の芯だけを候補にする (ver18 / B.11 の C2)。保護のレンジは変えない |
+| `archive.keep_rules.candidate_max_sec` | `300` | 1 本の保護から候補にする秒の上限 (同) |
 | `archive.keep_rules.reaction.*` | `rise_db 6.0` 他 | D1 の立ち上がり・基準窓・最小秒・クールダウン・上限件数 |
 | `archive.keep_rules.comment_spike.*` | `ratio 3.0` 他 | D2 の窓・倍率・最低件数・加点 |
 | `archive.keep_rules.<genre>.events` | §B.8 の表 | ジャンル別の種類 → `[前の秒, 後の秒]` |
@@ -1202,3 +1208,158 @@ R1' と R2' で使う設定は 3 つ。
 * 検査は `tests/test_request_spans.py` / `test_scene_map.py` / `test_pipeline_target.py` /
   `test_archive_tab_fixed.py` と、`test_ai_planner.py` / `test_ai_plan_validator.py` /
   `test_ai_reviewer.py` / `test_ai_runner.py` への追記が固定している。
+
+### B.11 ver18 (2026-12-08) 指示を届ける道と、機械の素材選び
+
+要望: **「①と③の改善案を設計に落としてください」**(利用者 2026-12-07)。
+設計は `docs/request/ver18/resolve1.md`、根拠の実測は
+`docs/analyze/20261206_editor_fixes.md` と 2026-12-07 の実行 (`vod_2940242055`)。
+
+発端は 2 本続けて同じ形で失敗したこと — 「車を操作しているシーンは無音カットせず
+残して」(12-05) と「運転シーンは無音カットを行わずにカットしないでください」(12-07)
+のどちらも、**構成 AI は残す意図を持っていた**のに出力へ届かなかった。
+12-07 は plan.json の notes に「運転シーン(s1, s2, s5, s7, s9, s10)は無音カットを
+行わずそのまま残す」と書かれ、プラン 761.1s が完成 212.0s になった
+(山場の s9 は 180s → 16.2s)。指示の実現率は 3 出力すべて 0.00 だった。
+
+#### ① が落ちていた 3 か所と、その塞ぎ方
+
+```
+利用者の文
+  ↓ 受付 (role=request)
+  ① 「場面を限った無音カットなし」の受け皿が無く spans 0 件になる   ← A3-3 (前置き)
+  ↓ 採点 (archive/pipeline.analyze)
+  ② 「運転シーン」が地図の見出しと文字一致せず missing。
+     当たらない語を AI へ聞く 2 段目は**配線されていなかった**        ← A3-1 / A3-2
+  ③ spans 0 件 = fixed 0 件 = missing 0 件 で確認が無言で通る        ← A2-2
+  ↓ 構成 (planner) → plan.json
+  ④ AI は notes に書いたが EditPlan に置き場所が無い                 ← A1
+  ↓ 記録
+  ⑤ 実現度が 1 行も残らない (早期 return)                            ← A2-3
+```
+
+| # | 入れたもの | 中心の変更点 | 切り戻し |
+|---|---|---|---|
+| **A1** | シーン単位の「無音カットしない」 | `scenes[].no_cut` (と構成の `sections[].no_cut`) を新設し、`keep_events.from_scenes` で **ver15 の `keeps[]` へ合流**させる。以降は `clip_writer(protect_ranges=…)` → `silence_cutter(protect=…)` と**既存の道**で運ぶ | `ai.plan.no_cut.enabled = false` |
+| **A2** | 実現度を必ず残す / 読み替えに気付かせる | `_record_achievement` の早期 return を外し、`rules` / `missing` / `no_cut_sec` を足す。「残す」系の語を含むのに区間 0 件なら確認を 1 枚出す | `ai.request.spans.confirm = false` |
+| **A3** | 場面の状態を秒へ当てる | `request_spans` に**状態語の表**を足し (AI 不要)、`ask_ai` の 2 段目 (`resolve_missing`) を配線する | `ai.request.spans.state_words = {}` / `ask_ai = false` |
+| **C1** | 素材の地図で候補を散らす | `select_top_events` に**覆いの一巡**を足す。山が少なければ `ai_only` を `blend` へ縮退 | `archive.scoring.coverage.enabled = false` / `ai.scan.min_moments_for_ai_only = 0` |
+| **C2** | 保護区間をそのまま候補にしない | 保護は**レンジを変えず**、候補へ渡すのは中の山の芯だけ (本文 §6.3 / B.6 の R10) | `archive.keep_rules.candidate_from_events = false` |
+| **C3** | 完成尺の下限を守らせる | 残存率を**シーンごと**に見積もり (`ai_config.plan_output_sec`)、下限未達は**機械が候補から埋める** | `ai.plan.fill_min_sec = false` |
+| **C4** | ラウドネス警告の文面 | 助言の向きを直し、必要ゲインと予測 TP を添える (B.6 の R11) | (文面だけ) |
+
+#### A1 `no_cut` を誰が立て、どこで止まるか
+
+| 立て方 | いつ | 扱い |
+|---|---|---|
+| **指示から** | `fixed` に端まで覆われたシーン | **V20 が印を書き戻す**。ver17 の決定で fixed にはもともと無音カットが掛からないので、画面と記録のために印を揃えるだけ。総量の上限の**対象外** |
+| **構成の判断** | 利用者の指示に「カットせず / フルで / そのまま」があったとき | 既定 ON (`by_plan = true`)。総量の上限を受ける |
+| カテゴリー規則 | — | `no_cut` は立てない (B.8 の保護が従来どおり効く) |
+
+* **V20** … `no_cut` の合計が上限 (既定 0 = その出力先の `max_sec`) を超えたら、
+  **長いシーンから印を外す**。落とすのは印だけで**シーンは落とさない** (尺が縮むだけ)。
+  検査の番号は設計書の V18 から **V20** へ変えた (V18 は ver17 の `_restore_fixed` が使用中)。
+* 編集画面では `keep_labels` の見出しが「指示」/「構成」になり、
+  **なぜ無音カットが掛かっていないか**が読める (`keep_events.label_of`)。
+
+#### A3 状態語の表 (1 段目 / AI を呼ばない)
+
+「予選」のような**章の名前**は見出し (`label`) に当たるが、「運転シーン」のような
+**状態**は当たらない。地図の `kind` (`match` / `talk` / `menu` / `replay`) は状態そのものなので、
+語をそこへ落とす。当てる順は
+**`by="time"` → `resolved` (AI の答え) → `by="kind"` → 見出し (`name`) → 状態語 → `missing`**。
+
+* 誤爆を止めるのは**別名表**である。別名表に載っている語を含む呼び名は章の名指しと見て
+  状態語を引かない (`_is_chapter_name`)。既定の別名表には「フリー走行」があるので
+  「走行」を状態語に置いても「フリー走行」は見出しへ当たる。
+  一方「レース」は、別名表に「決勝」が無い配信だと「フィーチャーレース決勝」が
+  `kind=match` の全区間へ当たってしまうため **「レース中」** の形だけを持つ。
+  利用者が実際に書く形 (「走行シーン」「車のコクピットのシーン」「車載視点」) で
+  当たることを `tests/test_ver18_request.py` が固定している。
+* 2 段目 (`ask_ai`) は `archive.pipeline.analyze(resolve_missing=…)` として配線した。
+  送るのは**語の一覧と地図の見出し・種類・秒だけ** (原文も VOD も送らない)。
+  役は `classify` を再利用し、**1 本あたり 1 回 / 画像 0 枚**。失敗しても割り付けは止めない。
+
+#### C1 なぜ本編が候補から落ちたか
+
+1. `ai_only` は山に重ならない窓を**全部 0 点**にする。12-05 は 3 時間で山 2 件、
+   12-07 は 2 時間半で**山 1 件**。並びが同点の解き (`machine_total`) に落ちた。
+2. `machine_total` では黙って走る本編が低い (無音セル減点が効き、コメントも薄い)。
+3. 枠は点の高い順に使い切るため、12-06 は 6435–8325s (1890s) に候補が立たず、
+   **編集者が後から入れた素材の 52% がそこから来た**。
+
+→ **縮退** (`min_moments_for_ai_only`、既定 3) で機械の点を捨てないようにし、
+**覆いの一巡** (`scoring._cover_segments`) で「候補が 1 つも立っていない `kind=match` の
+区間」へ、その中でいちばん点の高い窓を 1 本ずつ足す (長い区間から、予算まで)。
+地図が空 (経路 B / スイープ無効) なら**何もしない**。
+候補には地図の見出し (`segment_label` / `segment_kind`) を添える (費用 0)。
+
+#### C3 尺は出力秒どうしで比べる
+
+`min_sec` / `max_sec` は**出力尺**である。ver17 までは全長 1 本の残存率で素材尺へ
+割り戻していたが、`no_cut` と保護を持つ plan では縮み方がシーンごとに違う
+(12-06 の実測: 実際の残り方 0.54 に対し 0.62 で見ていた = 下限の判定が 200s ぶん甘い)。
+
+`ai_config.plan_output_sec(scenes, keeps, kept_ratio)` が
+**`no_cut` のシーンと保護に覆われた部分を ×1.0、それ以外に残存率を掛ける**。
+`reviewer.qa_checks` と検証の V10 をこれで測る (`source_sec` は切り戻しのため残す)。
+
+下限に届かないときは `planner.fill_to_min` が**構成が使わなかった候補**から足す (**V19**)。
+点の高い順、`max_scenes` と `max_sec` を守り、**新しい秒は作らない**。
+素材が尽きて届かないときは**そのまま進む** (短い配信で実行を失敗させる理由が無い)。
+
+#### setting.json (ver18 で足した鍵)
+
+| キー | 既定 | 意味 |
+|---|---|---|
+| `ai.plan.no_cut.enabled` | `true` | `scenes[].no_cut` の印を効かせる |
+| `ai.plan.no_cut.by_plan` | `true` | 構成の判断でも印を立てさせる (false = 指示由来だけ) |
+| `ai.plan.no_cut.max_total_sec` | `0` | 印の総量の上限。0 = その出力先の `max_sec` |
+| `ai.plan.fill_min_sec` | `true` | 下限未達を機械が候補から埋める (V19) |
+| `ai.request.spans.state_words` | 運転 / 走行 / コクピット / 車載 … | 場面の**状態**を表す語 → 地図の `kind` |
+| `ai.scan.min_moments_for_ai_only` | `3` | これを下回る山の数では `ai_only` → `blend` へ縮退。0 = 縮退しない |
+| `archive.scoring.coverage.enabled` | `true` | 覆いの一巡を行う |
+| `archive.scoring.coverage.kinds` | `["match"]` | 候補ゼロを見る区間の種類 |
+| `archive.scoring.coverage.min_segment_sec` | `180` | これより短い区間は見ない |
+| `archive.scoring.coverage.max_ratio` | `0.3` | 目標尺のうち覆いへ回す割合 |
+| `archive.scoring.coverage.max_total_sec` | `1200` | 覆いに使う秒の絶対の上限 |
+
+本文側の 2 鍵 (`archive.keep_rules.candidate_from_events` / `candidate_max_sec`) は
+**AI を使わない実行でも効く**ため §6.3 と B.6 の R10 に置いた。
+
+#### 効果を測るためのログ
+
+| ログ | 出す場所 | 何が読めるか |
+|---|---|---|
+| `指示の実現: 要求 N 件 / 規則 N 件 / 見つからない N 件 / …` | `ai_runner._record_achievement` (**必ず**) | ① の実現度 |
+| `無音カットしないシーン: N 件 / 合計 Ns (構成の指定)` | `ai_runner.run_plan` | A1 の効き |
+| `状態語で割り付けました: … → kind=…` | `request_spans._ranges_for` | A3-1 の的中 |
+| `見つからない語を AI へ聞いて N 件が当たりました` | `pipeline._resolve_request_spans` | A3-2 の的中 |
+| `山が N 件しかないため採点モードを ai_only → blend へ落とします` | `pipeline.analyze` | C1-1 の発火 |
+| `地図で足した候補: N 件 / Ns (kind=match の K 区間のうち J 区間が候補ゼロ)` | `scoring._cover_segments` | C1-2 の効き |
+| `保護区間 A-Bs (Ls) は中の山 Ms だけを候補にします` | `keep_events.to_sections` | C2 の効き |
+| `下限の埋め: 出力見込み As → 施行 N 件追加 → Bs (下限 Cs)` | `planner.fill_to_min` | C3-2 の効き |
+
+#### 回帰を防いでいる構造
+
+* **設定を既定の反対側へ倒せば ver17 の振る舞いへ戻る**:
+  `ai.plan.no_cut.enabled=false` + `ai.plan.fill_min_sec=false` +
+  `ai.request.spans.state_words={}` + `ai.request.spans.ask_ai=false` +
+  `ai.scan.min_moments_for_ai_only=0` + `archive.scoring.coverage.enabled=false` +
+  `archive.keep_rules.candidate_from_events=false`。
+* **経路 B (機械式の切り抜き) は変わらない。** 覆いの一巡は `segments` が空なら
+  何もせず、縮退は `moments` があるときだけ、C2 は保護が作られる実行だけ、
+  A1〜A3 は AI 編集だけに効く。
+* `no_cut` は `required` に入れていないため、**ver17 以前の plan.json をそのまま読める**。
+* 検査は `tests/test_ver18_no_cut.py` / `test_ver18_candidates.py` /
+  `test_ver18_request.py` / `test_ver18_fill_min.py` (計 86 件) と、
+  `test_ai_plan_duration.py` / `test_ai_scan_ai_only.py` / `test_ai_planner.py` /
+  `test_ai_runner.py` / `test_archive_tab_fixed.py` / `test_request_spans.py` への
+  追記が固定している。
+
+#### 未実装 (A2-1)
+
+設計 §3.1 の「受付直後の 1 枚」(`gui/ai_request_dialog._show_parse` /
+`ai.request.show_parse`) は**入れていない**。画面の追加は設計までで止める決まりのため
+(`docs/CLAUDE.md` の進め方 / 2026-11-18 の利用者の指示)。
+読み替えに気付く道としては A2-2 の確認 1 枚と A2-3 のログ 1 行が効く。

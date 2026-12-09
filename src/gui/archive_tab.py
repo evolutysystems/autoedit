@@ -183,7 +183,10 @@ class ArchiveAnalyzeWorker(QThread):
                                       event_scan=self._event_scan(),
                                       classify=self._classify(),
                                       # 利用者が名指しした区間 (ver17 §4)
-                                      request_spans=self._request_spans)
+                                      request_spans=self._request_spans,
+                                      # 当たらない語を AI へ 1 回聞く 2 段目
+                                      # (ver18 resolve1 §4.2)
+                                      resolve_missing=self._resolve_missing())
             # vod_source は「元 VOD を手放したあとに区間だけ取り直す」ための控え
             # (ver9 resolve5 §4.3)。ローカル動画経路では None になる。
             self.finished_ok.emit({"result": result, "input_path": input_path,
@@ -235,6 +238,19 @@ class ArchiveAnalyzeWorker(QThread):
             return None
 
         return ai_runner.classify_runner(self._settings, provider)
+
+    # 文字で当たらなかった名指しの語を AI へ 1 回聞く関数 (ver18 resolve1 §4.2)。
+    #
+    # 名指しが無い実行では呼ばれない (pipeline が missing のときだけ使う)。
+    # AI が使えない・`ask_ai=false` のときは None = 従来どおり missing のまま。
+    def _resolve_missing(self):
+        if not self._request_spans:
+            return None
+        provider = self._provider()
+        if provider is None:
+            return None
+
+        return ai_runner.span_resolver(self._settings, provider)
 
     # AI のプロバイダーを 1 つだけ作って使い回す (採点スイープと映像イベントで共有)。
     # 同意していない・AI が無効なときは None。
@@ -1371,7 +1387,13 @@ class ArchiveTabWidget(QWidget):
             return True
         fixed = list(result.get("fixed") or [])
         missing = list(result.get("fixed_missing") or [])
+        # 「残す」と言ったのに区間が 1 つも立たなかった実行 (ver18 resolve1 §3.2)。
+        # ver17 はここを黙って通していたため、受付が文や設定へ寄せたことに
+        # 利用者が気付けないまま長い工程が回った (2026-12-05 / 12-07)。
         if not fixed and not missing:
+            if not self._warn_no_span(result):
+                return False
+
             return True
         fixed_sec = sum(max(float(item.get("end", 0.0)) - float(item.get("start", 0.0)),
                             0.0) for item in fixed)
@@ -1414,6 +1436,31 @@ class ArchiveTabWidget(QWidget):
                 return False
 
         return True
+
+    # 「残す」と言ったのに区間が 0 件のときの注意 (ver18 resolve1 §3.2)。
+    #
+    # **AI は呼ばない。** 原文の文字だけで見当を付け、当たったときだけ 1 枚出す。
+    # 文面は ① 見つからなかった語の分岐と同じ作りにする (場面の一覧を添える)。
+    # 戻り値: 続けるか。
+    def _warn_no_span(self, result):
+        directive = self._run_directive
+        if directive is None:
+            return True
+        if not ai_user_request.looks_like_span_request(
+                getattr(directive, "text", ""), getattr(directive, "spans", None)):
+            return True
+        text = ai_user_request.span_request_hint()
+        labels = [str(piece.get("label", "")) for piece in
+                  (result.get("segments") or []) if piece.get("label")]
+        if labels:
+            text += "\n\n" + tr("この配信にあった場面: {labels}",
+                                labels=" / ".join(labels[:12]))
+        text += "\n\n" + tr("このまま編集を続けますか？")
+        _logger.warning("%s", ai_user_request.span_request_hint())
+
+        return QMessageBox.question(
+            self, tr("指示の確認"), text,
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes
 
     # 指示の合計が完成尺の上限を超えるときの 3 択 (ver17 resolve1 §8.2 / §8.3)。
     #

@@ -89,7 +89,7 @@ class _AiProvider(AiProvider):
                 {"candidate_index": index, "start": None, "end": None,
                  "scores": {key: 60 for key in ps.SCORE_KEYS},
                  "summary": "要約", "reason": "理由"} for index in indexes]}
-        if request.cache_prefix_id == "plan-v2":
+        if request.cache_prefix_id == "plan-v3":
             scenes = request.payload["scenes"][:2]
 
             return {"target": request.payload["target"], "title": "題名",
@@ -472,7 +472,7 @@ class RunAiTest(RunnerBase):
         self.assertTrue(os.path.exists(result.runs[0].project_path))
         self.assertTrue(os.path.exists(result.runs[0].plan_path))
         # edit_plan の鍵はテロップの扱い (subtitle_mode) で分かれる
-        self.assertEqual(["scene_eval-v1", "plan-v2", "edit_plan-v1-full"],
+        self.assertEqual(["scene_eval-v1", "plan-v3", "edit_plan-v2-full"],
                          [request.cache_prefix_id for request in provider.requests])
 
     # 利用者の指示 (ver16 resolve1 §5.2 / §7)。

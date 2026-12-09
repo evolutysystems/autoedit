@@ -224,6 +224,10 @@ def _candidates_of(clips, cfg):
             "comment": round(float(clip.get("comment", 0.0) or 0.0), 1),
             "marker": bool(clip.get("marker")),
             "marker_labels": [str(label) for label in (clip.get("marker_labels") or [])],
+            # 素材の地図の見出し・種類 (C1-3 / ver18 resolve1 §5.3)。
+            # 構成が「第 2 戦 予選」のような章の見分けに使える材料。費用 0
+            "segment_label": str(clip.get("segment_label", "") or ""),
+            "segment_kind": str(clip.get("segment_kind", "") or ""),
         })
 
     return candidates
@@ -448,6 +452,9 @@ def _candidate_payload(bundle, item, cfg, budget):
         "emotion": item["emotion"],
         "comment_score": item["comment"],
         "marker_labels": item["marker_labels"],
+        # 地図の見出し・種類 (C1-3 / ver18 resolve1 §5.3)。空なら鍵だけが残る
+        "segment_label": item.get("segment_label", ""),
+        "segment_kind": item.get("segment_kind", ""),
         "cells": _cells_in(bundle.cells, start - pad, end + pad),
         "curve": _curve_in(bundle.curve, start, end, int(budget["curve_window_span"])),
         "transcript": _transcript_in(bundle.transcript, start, end),

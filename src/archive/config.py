@@ -90,6 +90,32 @@ def method_a_config(settings):
     }
 
 
+# 覆いの一巡の設定を平坦化して返す (C1-2 / ver18 resolve1 §5.2)
+#
+# 点の高い順に積むだけでは、黙って走るレース本編のような**静かな本編**が
+# 丸ごと落ちる。素材の地図 (AI の採点スイープが同じ応答で返す segments) で
+# 「候補が 1 つも立っていない区間」へ 1 本ずつ足す。費用は 0。
+# enabled=false で従来と完全に同じ候補になる。
+def coverage_config(settings):
+    archive = settings.get("archive", {}) if isinstance(settings, dict) else {}
+    scoring = archive.get("scoring", {})
+    scoring = scoring if isinstance(scoring, dict) else {}
+    cover = scoring.get("coverage", {})
+    cover = cover if isinstance(cover, dict) else {}
+    kinds = [str(kind) for kind in (cover.get("kinds") or []) if str(kind or "")]
+
+    return {
+        "enabled": bool(cover.get("enabled", True)),
+        # 候補ゼロを見る区間の種類 (地図の kind)。既定は本編 (match) だけ
+        "kinds": kinds or ["match"],
+        # これより短い区間は見ない (細かい区間に 1 本ずつ足すと枠が尽きる)
+        "min_segment_sec": _coerce_float(cover.get("min_segment_sec"), 180.0),
+        # 目標尺に対して覆いへ回す割合と、その絶対の上限
+        "max_ratio": _coerce_float(cover.get("max_ratio"), 0.3),
+        "max_total_sec": _coerce_float(cover.get("max_total_sec"), 1200.0),
+    }
+
+
 # Twitch ログイン認証設定を平坦化して返す (resolve17 §4.3.0 / §4.9)
 def auth_config(settings):
     archive = settings.get("archive", {}) if isinstance(settings, dict) else {}
@@ -211,6 +237,12 @@ DEFAULT_KEEP_RULES = {
     # そこへ 2 シーンが掛かって同じクリップが 2 本並んだ。
     "warn_ratio": 0.25,
     "warn_sec": 300,
+    # 保護区間から候補を作るときの形 (C2 / ver18 resolve1 §6)。
+    # 2026-12-05 は保護 3449.0s がそのまま候補になり、文字起こしの 35 分を食って
+    # 編集者には 3% しか使われなかった。**保護のレンジは変えず**、候補として
+    # 差し出すのは中の山の芯 (既定 300s まで) だけにする。
+    "candidate_from_events": True,
+    "candidate_max_sec": 300,
     # 指示の区間 (fixed) の中では保護を作らない (ver17 resolve1 §5.1)。
     # false にすると従来どおり fixed の中にも保護が湧く (切り戻し用)。
     "exclude_fixed": True,
@@ -318,6 +350,12 @@ def keep_rules_config(settings):
         # 大きすぎる保護区間の警告 (R4 / 落とさない)
         "warn_ratio": _coerce_float(rules.get("warn_ratio"), 0.25),
         "warn_sec": _coerce_float(rules.get("warn_sec"), 300.0),
+        # 保護区間から候補を作るときの形 (C2 / ver18 resolve1 §6)。
+        # **保護のレンジは 1 秒も変えない。** 変えるのは「機械が候補として
+        # 差し出す形」だけで、長い保護は中の山の芯だけを候補にする。
+        # false = 従来どおり丸ごと 1 件を候補にする。
+        "candidate_from_events": bool(rules.get("candidate_from_events", True)),
+        "candidate_max_sec": _coerce_float(rules.get("candidate_max_sec"), 300.0),
         # 種類の絞り込み (ver16 resolve1 §5.3)
         "drop_kinds": _kind_list(rules.get("drop_kinds")),
         "only_kinds": _kind_list(rules.get("only_kinds")),

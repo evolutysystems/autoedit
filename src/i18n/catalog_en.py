@@ -1242,6 +1242,14 @@ CATALOG = {
     '指示のうち次が見つかりませんでした: {names}': 'Not found in this stream: {names}',
     'この配信にあった場面: {labels}': 'Scenes in this stream: {labels}',
     '見つかった区間だけで編集を続けますか？': 'Continue with the ranges that were found?',
+    # ver18 resolve1 §3.2 「残す」と言ったのに区間 0 件のときの注意
+    '「残す」という指示に見えますが、区間としては取れていません。'
+    '場面の名前 (例: 予選 / スプリント決勝) か'
+    '「試合中」「雑談中」のように書くと区間として取れます。':
+        'This looks like a "keep" instruction, but no range was matched. '
+        'Naming a scene (e.g. Qualifying / Sprint race) or a state such as '
+        '"during the match" / "while chatting" lets it match a range.',
+    'このまま編集を続けますか？': 'Continue editing as is?',
     '指示の区間は {length} で、配信のほぼ全部です。続けますか？': 'The requested ranges are {length}, almost the whole stream. Continue?',
     '尺の確認': 'Check the length',
     '指示の区間は {length} です。いまの上限は {limit} です。': 'The requested ranges are {length}; the current limit is {limit}.',
@@ -1292,4 +1300,7 @@ CATALOG = {
     'する': 'yes',
     'しない': 'no',
     '秒': 'sec',
+    # 保護区間の出どころそのものが理由になるもの (ver18 resolve1 §2.7)
+    '指示': 'instruction',
+    '構成': 'plan',
 }
