@@ -31,6 +31,8 @@ if __package__ is None or __package__ == "":
     from src.gui.timeline.timeline_editor_dialog import TimelineEditorDialog
     from src.gui.volume_threshold_dialog import VolumeThresholdDialog
     from src.gui.points_indicator import PointsIndicator, WatermarkConfirmBridge
+    from src.gui import tutorial
+    from src.gui.tutorial import registry as tutorial_registry
     from src.gui.subscription_window import SubscriptionWindow
     from src.pipeline.pipeline_runner import (
         is_timeline_mode,
@@ -90,6 +92,8 @@ else:
     from .file_drop_area import FileDropArea
     from .log_workers import LogFlushWorker
     from .points_indicator import PointsIndicator, WatermarkConfirmBridge
+    from . import tutorial
+    from .tutorial import registry as tutorial_registry
     from .project_library_dialog import ProjectLibraryDialog
     from .project_resume_row import PROJECT_FILE_FILTER, confirm_project_kind
     from .subscription_window import SubscriptionWindow
@@ -688,6 +692,19 @@ class ClipTabWidget(QWidget):
         self._spinner_timer.setInterval(_SPINNER_INTERVAL_MS)
         self._spinner_timer.timeout.connect(self._tick_spinner)
 
+        # チュートリアルが指し示す部品を名前で登録する (ver15 resolve §3.1 / S2)。
+        # 登録するだけで見た目も挙動も変わらない。章の定義 (chapters.py) は
+        # ここで付けた名前しか知らないため、部品を差し替えてもこの表だけ直せばよい。
+        tutorial_registry.register_targets({
+            "clip.drop_area": self.drop_area,
+            "clip.input_edit": self.input_edit,
+            "clip.browse_button": self.browse_button,
+            "clip.resume_button": self.resume_button,
+            "clip.run_button": self.run_button,
+            "clip.progress_bar": self.progress_bar,
+            "clip.status_label": self.status_label,
+        })
+
     # アイコンをテーマの色で描き直す (resolve3 §5.10-2)
     # ボタンアイコンは QPixmap へ焼き込むため、OS の明暗が切り替わったら作り直す必要がある。
     def refresh_theme(self):
@@ -1273,6 +1290,19 @@ class MainWindow(QWidget):
 
         root.addWidget(self.tabs)
 
+        # チュートリアルが指し示す部品 (ver15 resolve §3.1 / S2)。
+        # タブ 1 枚ぶんの矩形はタブバーから採るため、タブバー自体も登録する
+        # (QTabWidget はタブごとのウィジェットを持たない)。
+        tutorial_registry.register_targets({
+            "main.window": self,
+            "main.tabs": self.tabs,
+            "main.tab_bar": self.tabs.tabBar(),
+            "main.settings_button": self.settings_button,
+            "main.subscription_button": self.subscription_button,
+            "main.points_indicator": self.points_indicator,
+            "main.language_combo": self.language_combo,
+        })
+
     # 種別違いのプロジェクトを、その種別のタブの選択状態へ移す (ver3 resolve9 §3-4)
     # 実行はしない (選択状態にするところまで)。長い処理は各タブで明示的に始めさせる。
     # クリップ用タブは「編集の続き」行を持たなくなったため、タブ共通の受け口
@@ -1771,6 +1801,13 @@ def _main():
     window.show()
     # 旧版が残した取得データの回収 (§6-6-6)。画面が出てから 1 度だけ尋ねる。
     _offer_legacy_cleanup(settings, window)
+    # 初回だけチュートリアル (ウィザード → 本物の画面への案内) を出す
+    # (ver15 resolve §4.3)。初回でなければ何もしない。更新で入った既存利用者にも
+    # 出さない (使った痕跡で判定する)。失敗しても起動は続ける。
+    try:
+        tutorial.start_if_first_run(settings, window)
+    except Exception:  # noqa: BLE001 (チュートリアルの失敗でアプリを止めない)
+        _logger.exception("チュートリアルを開始できませんでした")
     # 起動の記録 (セッション開始 + AppStart)。画面が出てから積む。
     telemetry.app_started(startup_ms=(time.monotonic() - started_at) * 1000.0)
     # 正常終了を記録する。ここを通らずに落ちた場合は、次回起動時に

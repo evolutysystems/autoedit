@@ -1802,17 +1802,20 @@ class TimelinePanel(QWidget):
         # ボタン幅は設定から引く (ver3 resolve4 E4)。テーマの QSS が左右に余白を持つため、
         # 記号が見切れない幅を明示する。文字ボタン (全体) は自然な幅のままでよい。
         zoom_button_width = int(self._controller.cfg["ui"]["zoom_button_width_px"])
-        minus = QPushButton("－")
+        # ズームの 3 ボタンは属性として持つ (ver15 resolve §3.1)。
+        # チュートリアルが「ここでズームできる」と名前で指すため
+        # (登録先は timeline_editor_dialog の register_targets)。
+        minus = self.zoom_out_button = QPushButton("－")
         minus.setFixedWidth(zoom_button_width)
         theme.mark_icon_button(minus)
         minus.setToolTip(tr("Timeline を縮小 (Ctrl + ホイールでも操作できます)"))
         minus.clicked.connect(lambda: self._controller.zoom_by(1 / 1.25))
-        plus = QPushButton("＋")
+        plus = self.zoom_in_button = QPushButton("＋")
         plus.setFixedWidth(zoom_button_width)
         theme.mark_icon_button(plus)
         plus.setToolTip(tr("Timeline を拡大 (Ctrl + ホイールでも操作できます)"))
         plus.clicked.connect(lambda: self._controller.zoom_by(1.25))
-        fit = QPushButton(tr("全体"))
+        fit = self.zoom_fit_button = QPushButton(tr("全体"))
         fit.setToolTip(tr("Timeline 全体が収まるまで縮小します"))
         fit.clicked.connect(self.zoom_to_fit)
         zoom_row.addWidget(minus)

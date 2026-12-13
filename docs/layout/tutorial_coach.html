@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="ja" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>コーチマーク — Stretheus レイアウト</title>
+<link rel="stylesheet" href="theme.css">
+<style>
+/* ------------------------------------------------------------------
+   チュートリアルのコーチマーク (設計案 / docs/request/ver15/resolve.md §5)
+
+   本物の画面の上に 1 枚だけ乗るオーバーレイ。
+     ・窓全体を暗転する (tutorial.overlay.dim_opacity = 0.55)
+     ・説明する部品の矩形 + 余白 8px を角丸 10px で抜く
+       (hole_padding_px / hole_radius_px)
+     ・吹き出し (bubble_width_px = 360) に 見出し / 本文 / 進み / ボタン
+
+   実装は QWidget + setMask() で「穴」を作る。マスクの外にはウィジェットが
+   無いため、穴の内側のクリックはそのまま下の本物の部品へ届く (§5.2)。
+   CSS 版は box-shadow の広がりで同じ見立てにしている。
+   ------------------------------------------------------------------ */
+
+.win--main { width: 700px; }
+
+/* --- オーバーレイ --- */
+.coach { position: absolute; inset: 0; z-index: 5; }
+
+/* 穴。box-shadow を窓いっぱいに広げて外側を暗転させる (窓は overflow: hidden) */
+.coach-hole {
+    position: absolute;
+    border-radius: var(--radius-control);
+    box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
+    outline: 2px solid var(--accent);
+    outline-offset: 0;
+}
+
+/* 吹き出し (#glassPanelStrong と同じ面) */
+.coach-bubble {
+    position: absolute;
+    width: 360px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 16px;
+    background-color: var(--glass-bg-strong);
+    border: var(--border-width) solid var(--glass-highlight);
+    border-radius: var(--radius-panel);
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45);
+    color: var(--text-primary);
+}
+.coach-bubble h3 { margin: 0; font-size: 13px; font-weight: 600; }
+.coach-bubble p { margin: 0; font-size: 12px; line-height: 1.8; }
+.coach-bubble .keys { font-size: 12px; line-height: 2.0; }
+.coach-bubble .foot { display: flex; align-items: center; gap: 6px; }
+.coach-bubble .foot .count { font-size: 11px; color: var(--text-secondary); }
+.coach-bubble .foot .spacer { flex: 1; }
+.coach-bubble .btn { padding: 4px 12px; }
+
+/* キー表記 (W / A / D / Delete)。翻訳対象にしない記号として囲む */
+kbd {
+    display: inline-block;
+    min-width: 18px;
+    padding: 1px 6px;
+    margin: 0 1px;
+    font: inherit;
+    font-size: 11px;
+    text-align: center;
+    color: var(--text-primary);
+    background: var(--glass-bg-strong);
+    border: 1px solid var(--glass-border);
+    border-radius: 4px;
+}
+
+/* --- Timeline の簡略図 (この章の説明用。正確な写しは timeline_editor.html) --- */
+.win--tl-mini { width: 900px; }
+.tlm { display: flex; flex-direction: column; gap: 0; }
+.tlm-preview {
+    height: 150px;
+    background: #000;
+    border-radius: var(--radius-panel) var(--radius-panel) 0 0;
+    display: flex; align-items: center; justify-content: center;
+    color: #6E6A70; font-size: 11px;
+}
+.tlm-row { display: flex; height: 26px; align-items: stretch; }
+.tlm-row.is-video { height: 34px; }
+.tlm-hdr {
+    width: var(--track-header-width);
+    flex: none;
+    display: flex; align-items: center; gap: 4px;
+    padding: 0 6px;
+    background: var(--timeline-ruler);
+    border-bottom: 1px solid var(--timeline-grid);
+    color: var(--timeline-text);
+    font-size: 11px;
+}
+.tlm-hdr .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
+.tlm-body {
+    flex: 1; min-width: 0; position: relative;
+    background: var(--timeline-track);
+    border-left: 1px solid var(--timeline-grid);
+    border-bottom: 1px solid var(--timeline-grid);
+}
+.tlm-body.alt { background: var(--timeline-track-alt); }
+.tlm-clip {
+    position: absolute; top: 3px; bottom: 3px;
+    border-radius: 3px;
+    color: #FFF; font-size: 10px;
+    display: flex; align-items: center; padding: 0 5px;
+    overflow: hidden; white-space: nowrap;
+}
+.tlm-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: var(--playhead); }
+.tlm-foot { display: flex; align-items: center; gap: 6px; padding: 6px 0 0; }
+.tlm-foot .zoom { display: flex; gap: 4px; }
+.tlm-foot .zoom .btn { width: 40px; padding: 4px 0; text-align: center; }
+.tlm-foot .spacer { flex: 1; }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>コーチマーク (チュートリアル / 設計案)</h1>
+  <p>
+    設計: <code>docs/request/ver15/resolve.md</code> §4.2 / §5。実装は未着手。<br>
+    置き場の予定: <code>src/gui/tutorial/overlay.py</code> の <code>TutorialOverlay</code>
+    (対象の最上位窓の子ウィジェット)。<br>
+    <strong>本物の画面の上に乗る</strong>。穴の内側のクリックは下の部品へ通るため、
+    「このボタンを押してください」と言われたら本当に押せる。<br>
+    暗転 0.55 / 穴の余白 8px / 角丸 10px / 吹き出し幅 360px
+    (<code>setting.json</code> の <code>tutorial.overlay.*</code>)。
+  </p>
+  <div class="page-nav">
+    <a href="index.html">一覧へ戻る</a>
+    <a href="main_window.html">メイン</a>
+    <a href="timeline_editor.html">Timeline 編集</a>
+    <a href="settings_window.html">設定</a>
+    <a href="tutorial_wizard.html">チュートリアル (ウィザード)</a>
+    <a class="current" href="tutorial_coach.html">チュートリアル (コーチマーク)</a>
+    <button type="button" onclick="toggleTheme()">ライト / ダーク切り替え</button>
+  </div>
+</div>
+
+<div class="stage">
+
+  <!-- ============================================================
+       C1 段 2 — クリップ用: D&D 領域
+       ============================================================ -->
+  <div class="win win--main">
+    <div class="glow glow--a"></div>
+    <div class="glow glow--b"></div>
+
+    <div class="titlebar">
+      <span class="title">Stretheus</span>
+      <span class="caption-buttons"><span>&#8212;</span><span>&#9633;</span><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <div class="tabs">
+        <div class="tabbar">
+          <button type="button" class="tab is-selected">クリップ用</button>
+          <button type="button" class="tab">アーカイブ切り抜き用</button>
+          <div class="corner">
+            <button type="button" class="btn btn--icon" title="設定">&#9881;</button>
+          </div>
+        </div>
+        <div class="tabpane first-selected">
+          <div class="tabpage is-active">
+            <div class="dropzone" style="height: 280px;">
+              <div class="dz-icon">&#11015;</div>
+              <div class="dz-row">
+                <span class="dz-text is-placeholder">ドラッグ＆ドロップでファイルを選択</span>
+              </div>
+              <span class="note">動画ファイル / 保存した Timeline プロジェクト</span>
+            </div>
+            <div class="row" style="justify-content: center;">
+              <button type="button" class="btn" style="width: var(--primary-action-width);">続きから</button>
+            </div>
+            <div class="row" style="justify-content: center;">
+              <button type="button" class="btn btn--primary" title="実行"
+                      style="width: var(--primary-action-width);">&#9654;</button>
+            </div>
+            <div class="progress"><div class="chunk" style="width: 0;"></div><div class="value">0%</div></div>
+            <div>待機中</div>
+            <div class="spacer"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- オーバーレイ: D&D 領域 (clip.drop_area) を抜く -->
+    <div class="coach">
+      <div class="coach-hole" style="left: 10px; top: 76px; width: 680px; height: 296px;"></div>
+      <div class="coach-bubble" style="left: 170px; top: 384px;">
+        <h3>動画をここへ落とす</h3>
+        <p>
+          編集したい動画をこの枠へドラッグ＆ドロップします。<br>
+          対応形式: <kbd>.mp4</kbd> <kbd>.mov</kbd> <kbd>.avi</kbd> <kbd>.mkv</kbd>
+          <kbd>.flv</kbd> <kbd>.wmv</kbd>
+        </p>
+        <div class="foot">
+          <span class="count">2 / 5</span>
+          <div class="spacer"></div>
+          <button type="button" class="btn">スキップ</button>
+          <button type="button" class="btn btn--primary">次へ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption">
+    <code>C1 段 2</code> (章: クリップ用の使い方)。対象は <code>clip.drop_area</code>。<br>
+    吹き出しは穴の下 → 入らなければ上 → 右 → 左の順に置き、窓の外へは出さない。
+    <kbd>Enter</kbd> / <kbd>&rarr;</kbd> で次へ、<kbd>Esc</kbd> でスキップ (確認を 1 回)。<br>
+    この章は<strong>実行させない</strong> (要望「実行まで」)。実行ボタンの段は押し方の説明で終わる。
+  </p>
+
+  <!-- ============================================================
+       C2 段 1 — タブを押させる (click で進む)
+       ============================================================ -->
+  <div class="win win--main">
+    <div class="glow glow--a"></div>
+    <div class="glow glow--b"></div>
+
+    <div class="titlebar">
+      <span class="title">Stretheus</span>
+      <span class="caption-buttons"><span>&#8212;</span><span>&#9633;</span><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <div class="tabs">
+        <div class="tabbar">
+          <button type="button" class="tab is-selected">クリップ用</button>
+          <button type="button" class="tab">アーカイブ切り抜き用</button>
+          <div class="corner">
+            <button type="button" class="btn btn--icon" title="設定">&#9881;</button>
+          </div>
+        </div>
+        <div class="tabpane first-selected">
+          <div class="tabpage is-active">
+            <div class="dropzone" style="height: 280px;">
+              <div class="dz-icon">&#11015;</div>
+              <div class="dz-row">
+                <span class="dz-text is-placeholder">ドラッグ＆ドロップでファイルを選択</span>
+              </div>
+            </div>
+            <div class="row" style="justify-content: center;">
+              <button type="button" class="btn" style="width: var(--primary-action-width);">続きから</button>
+            </div>
+            <div class="row" style="justify-content: center;">
+              <button type="button" class="btn btn--primary" title="実行"
+                      style="width: var(--primary-action-width);">&#9654;</button>
+            </div>
+            <div class="progress"><div class="chunk" style="width: 0;"></div><div class="value">0%</div></div>
+            <div>待機中</div>
+            <div class="spacer"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- オーバーレイ: タブ (main.tab.archive) を抜く。押すと次の段へ進む -->
+    <div class="coach">
+      <div class="coach-hole" style="left: 95px; top: 36px; width: 164px; height: 36px;"></div>
+      <div class="coach-bubble" style="left: 120px; top: 86px;">
+        <h3>長い配信から切り抜く</h3>
+        <p>
+          配信アーカイブ (Twitch VOD など) から見どころを探すときは、
+          こちらのタブを使います。<br>
+          <strong>タブを押して切り替えてください。</strong>
+        </p>
+        <div class="foot">
+          <span class="count">1 / 8</span>
+          <div class="spacer"></div>
+          <button type="button" class="btn">スキップ</button>
+          <button type="button" class="btn is-disabled">次へ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption">
+    <code>C2 段 1</code> (章: アーカイブ切り抜き用の使い方)。対象は <code>main.tab.archive</code>、
+    進行条件は <code>click</code>。<br>
+    本人が押すまで進まないため「次へ」は押せない状態で出す。穴の内側は本物のタブなので、
+    押せばタブが切り替わり、同時に次の段へ進む。<br>
+    <code>archive.enabled</code> が偽 (アーカイブ機能 OFF) の環境では、この章ごと黙って飛ばす。
+  </p>
+
+  <!-- ============================================================
+       C3 段 1 — 設定の開き方 (歯車)
+       ============================================================ -->
+  <div class="win win--main">
+    <div class="glow glow--a"></div>
+    <div class="glow glow--b"></div>
+
+    <div class="titlebar">
+      <span class="title">Stretheus</span>
+      <span class="caption-buttons"><span>&#8212;</span><span>&#9633;</span><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <div class="tabs">
+        <div class="tabbar">
+          <button type="button" class="tab is-selected">クリップ用</button>
+          <button type="button" class="tab">アーカイブ切り抜き用</button>
+          <div class="corner">
+            <button type="button" class="btn btn--icon" title="設定">&#9881;</button>
+          </div>
+        </div>
+        <div class="tabpane first-selected">
+          <div class="tabpage is-active">
+            <div class="dropzone" style="height: 280px;">
+              <div class="dz-icon">&#11015;</div>
+              <div class="dz-row">
+                <span class="dz-text is-placeholder">ドラッグ＆ドロップでファイルを選択</span>
+              </div>
+            </div>
+            <div class="row" style="justify-content: center;">
+              <button type="button" class="btn" style="width: var(--primary-action-width);">続きから</button>
+            </div>
+            <div class="row" style="justify-content: center;">
+              <button type="button" class="btn btn--primary" title="実行"
+                      style="width: var(--primary-action-width);">&#9654;</button>
+            </div>
+            <div class="progress"><div class="chunk" style="width: 0;"></div><div class="value">0%</div></div>
+            <div>待機中</div>
+            <div class="spacer"></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- オーバーレイ: 設定ボタン (main.settings_button) を抜く -->
+    <div class="coach">
+      <div class="coach-hole" style="left: 648px; top: 36px; width: 42px; height: 34px;"></div>
+      <div class="coach-bubble" style="left: 320px; top: 82px;">
+        <h3>設定はここから</h3>
+        <p>
+          歯車はタブの外 (右上) にあり、<strong>どちらのタブからでも</strong>開けます。<br>
+          テロップの色・フォント・保存先はすべてこの中です。<br>
+          <strong>押して開いてみてください。</strong>
+        </p>
+        <div class="foot">
+          <span class="count">1 / 6</span>
+          <div class="spacer"></div>
+          <button type="button" class="btn">スキップ</button>
+          <button type="button" class="btn is-disabled">次へ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption">
+    <code>C3 段 1</code> (章: 設定画面)。対象は <code>main.settings_button</code>、
+    進行条件は <code>click</code> (設定画面が開いたら次へ)。<br>
+    段 2 以降は<strong>設定画面側</strong>へオーバーレイを張り替える
+    (タブの地図 → 一括の文字色 → フォント追加 → 保存ボタン → チュートリアルタブ)。<br>
+    実行中は設定ボタンが無効になるため、この章は実行中に出さない。
+  </p>
+
+  <!-- ============================================================
+       C4 段 3〜5 — Timeline のキー操作 (簡略図)
+       ============================================================ -->
+  <div class="win win--tl-mini">
+    <div class="glow glow--a"></div>
+    <div class="glow glow--b"></div>
+
+    <div class="titlebar">
+      <span class="title">Timeline 編集</span>
+      <span class="caption-buttons"><span>&#8212;</span><span>&#9633;</span><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <div class="tlm">
+        <div class="tlm-preview">プレビュー (ここでテロップ・画像をドラッグして位置を決める)</div>
+
+        <div class="tlm-row">
+          <div class="tlm-hdr"><span class="sw" style="background: #ED1C24;"></span>S1</div>
+          <div class="tlm-body">
+            <div class="tlm-clip" style="left: 2%; width: 14%; background: var(--clip-subtitle);">今日はここから</div>
+            <div class="tlm-clip" style="left: 20%; width: 18%; background: var(--clip-subtitle);">やっていきます</div>
+            <div class="tlm-clip" style="left: 56%; width: 16%; background: var(--clip-subtitle);">これは強い</div>
+          </div>
+        </div>
+        <div class="tlm-row">
+          <div class="tlm-hdr"><span class="sw" style="background: #FFFFFF;"></span>S2</div>
+          <div class="tlm-body alt">
+            <div class="tlm-clip" style="left: 42%; width: 12%; background: var(--clip-subtitle);">草</div>
+          </div>
+        </div>
+        <div class="tlm-row">
+          <div class="tlm-hdr"><span class="sw" style="background: #FFF100;"></span>S3</div>
+          <div class="tlm-body"></div>
+        </div>
+        <div class="tlm-row is-video">
+          <div class="tlm-hdr">V1</div>
+          <div class="tlm-body alt">
+            <div class="tlm-clip" style="left: 0; width: 38%; background: var(--clip-body);">本編 1</div>
+            <div class="tlm-clip" style="left: 39%; width: 30%; background: var(--clip-body);">本編 2</div>
+            <div class="tlm-clip" style="left: 70%; width: 28%; background: var(--clip-body);">本編 3</div>
+            <div class="tlm-playhead" style="left: 52%;"></div>
+          </div>
+        </div>
+        <div class="tlm-row">
+          <div class="tlm-hdr">A1</div>
+          <div class="tlm-body">
+            <div class="tlm-clip" style="left: 0; width: 98%; background: var(--clip-audio);">音声 (V1 に連動)</div>
+          </div>
+        </div>
+        <div class="tlm-row">
+          <div class="tlm-hdr">SE1</div>
+          <div class="tlm-body alt">
+            <div class="tlm-clip" style="left: 44%; width: 7%; background: var(--clip-overlay);">pon</div>
+          </div>
+        </div>
+
+        <div class="tlm-foot">
+          <div class="zoom">
+            <button type="button" class="btn">&minus;</button>
+            <button type="button" class="btn">&plus;</button>
+            <button type="button" class="btn">全体</button>
+          </div>
+          <span class="note">W 分割 / A 前削除 / D 後ろ削除 / Delete リップル削除</span>
+          <div class="spacer"></div>
+          <button type="button" class="btn btn--icon" title="取り扱い説明">&#63;</button>
+          <button type="button" class="btn">元に戻す</button>
+          <button type="button" class="btn btn--primary">決定</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- オーバーレイ: Timeline 領域 (timeline.view) を抜く -->
+    <div class="coach">
+      <div class="coach-hole" style="left: 10px; top: 192px; width: 880px; height: 176px;"></div>
+      <div class="coach-bubble" style="left: 260px; top: 50px;">
+        <h3>カットの 4 つのキー</h3>
+        <p class="keys">
+          <kbd>W</kbd> 再生ヘッドで<strong>カット</strong> (分割)<br>
+          <kbd>A</kbd> 再生ヘッドより<strong>前</strong>をリップル削除<br>
+          <kbd>D</kbd> 再生ヘッドより<strong>後ろ</strong>をリップル削除<br>
+          <kbd>Delete</kbd> 選んでいるクリップをリップル削除
+        </p>
+        <p class="note" style="color: var(--text-secondary);">
+          リップル削除は、消したぶん後続が詰まります。
+          跡を空白のまま残すなら <kbd>BackSpace</kbd>。
+        </p>
+        <div class="foot">
+          <span class="count">3 / 14</span>
+          <div class="spacer"></div>
+          <button type="button" class="btn">スキップ</button>
+          <button type="button" class="btn btn--primary">次へ</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption">
+    <code>C4 段 3〜5</code> (章: Timeline 画面の使い方)。
+    この窓は<strong>説明用の簡略図</strong>で、正確な写しは
+    <a href="timeline_editor.html">Timeline 編集</a> のページを見ること。<br>
+    この章は Timeline 編集画面が<strong>初めて開いたとき</strong>に出る (予約方式 / resolve.md §4.3)。
+    長い処理の直後に出るため、画面の <code>show</code> 後にシングルショットで呼ぶ。<br>
+    続く段で インスペクタ (本文・フォント・サイズ・アニメーション・文字色) →
+    トラックヘッダ (S2 へ移すとコメント / S3 へ移すとサブ・トラックの追加・トラックごとの色) →
+    ズーム (<kbd>&minus;</kbd> / <kbd>&plus;</kbd> / 全体 / <kbd>Ctrl</kbd>+ホイール) →
+    SE と画像・動画のドラッグ＆ドロップ → 「？」 → 決定 と当てていく。
+  </p>
+
+  <p class="caption">
+    <strong>対象が無いときのふるまい</strong> — 部品が登録されていない / 隠れている /
+    機能が OFF のときは、その段を黙って飛ばす (ログに INFO)。
+    窓が閉じたら残りの段を予約へ戻し、次に開いたときに続きから出す。
+    章の全段が飛ばされた場合は「完了」にせず、設定のチュートリアルタブに「未」と出す。
+  </p>
+
+</div>
+
+<script>
+// ライト / ダーク切り替え (theme_mode の確認用)
+function toggleTheme() {
+    var root = document.documentElement;
+    root.dataset.theme = (root.dataset.theme === 'dark') ? 'light' : 'dark';
+}
+</script>
+
+</body>
+</html>

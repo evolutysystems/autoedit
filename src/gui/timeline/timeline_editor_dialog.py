@@ -68,6 +68,7 @@ from .preview_items import native_scale
 from .preview_panel import PreviewPanel
 from .timeline_controller import TimelineController
 from .timeline_view import TimelinePanel, format_time_precise
+from ..tutorial import registry as tutorial_registry
 
 _logger = get_logger(__name__)
 
@@ -326,6 +327,27 @@ class TimelineEditorDialog(QDialog):
 
         self._update_history_buttons()
 
+        # チュートリアルが指し示す部品を名前で登録する (ver15 resolve §3.1 / S2)。
+        # 登録するだけで見た目も挙動も変わらない。章 (C4) は予約で出すため、
+        # この画面が初めて開いたときに overlay がこの表を引く。
+        tutorial_registry.register_targets({
+            "timeline.window": self,
+            "timeline.preview": self.preview,
+            "timeline.inspector": self.inspector,
+            "timeline.panel": self.timeline_panel,
+            "timeline.view": self.timeline_panel.view,
+            "timeline.track_header": self.timeline_panel.header,
+            "timeline.ruler": self.timeline_panel.ruler,
+            "timeline.zoom_out_button": self.timeline_panel.zoom_out_button,
+            "timeline.zoom_in_button": self.timeline_panel.zoom_in_button,
+            "timeline.zoom_fit_button": self.timeline_panel.zoom_fit_button,
+            "timeline.hint_label": self.timeline_panel.hint_label,
+            "timeline.help_button": self.help_button,
+            "timeline.undo_button": self.undo_button,
+            "timeline.save_button": self.save_button,
+            "timeline.decide_button": self.decide_button,
+        })
+
     # ------------------------------------------------------------------
     # 派生画面向けのフック (resolve5 §5.5)
     # 既定は現行の画面と完全に同じ結果になる値を返す。
@@ -579,6 +601,25 @@ class TimelineEditorDialog(QDialog):
             self.preview.prefetch_initial()
         except Exception:  # noqa: BLE001 (先読みの失敗で画面を開けなくしない)
             _logger.exception("プレビュー音声の先読みに失敗しました (再生時に作り直します)")
+        # 予約してあるチュートリアルの章を出す (ver15 resolve §4.3 / S8)。
+        # 画面が出てからシングルショットで呼ぶ。長い処理の直後に開く画面なので、
+        # 先読みや初回描画の前に割り込まない。
+        QTimer.singleShot(0, self._start_pending_tutorial)
+
+    # この画面に割り当てられた章 ID (派生画面向けのフック / ver15 §4.3)
+    def _tutorial_chapter(self):
+        from ..tutorial import state as tutorial_state    # noqa: PLC0415
+        return tutorial_state.CHAPTER_TIMELINE
+
+    # 予約してある章があれば出す (無ければ何もしない)
+    def _start_pending_tutorial(self):
+        if not self.isVisible():
+            return
+        try:
+            from ..tutorial import run_pending    # noqa: PLC0415 (開くときだけ読む)
+            run_pending(self._settings, self._tutorial_chapter(), window=self)
+        except Exception:  # noqa: BLE001 (チュートリアルの失敗で編集を止めない)
+            _logger.exception("チュートリアルを開始できませんでした")
 
     # ------------------------------------------------------------------
     # トラッキングぼかし (ver5 resolve2 §5.6.1)

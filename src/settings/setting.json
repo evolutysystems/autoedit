@@ -5,9 +5,9 @@
         "opening_enabled": false,
         "ending_video": "",
         "ending_enabled": false,
-        "output_directory": "",
+        "output_directory": "D:/stretheus/output",
         "auto_update_check": true,
-        "work_directory": "",
+        "work_directory": "D:/stretheus/work",
         "min_free_space_gb": 20,
         "cleanup_stale_work_hours": 24
     },
@@ -211,7 +211,7 @@
     },
     "timeline": {
         "enabled": true,
-        "project_dir": "",
+        "project_dir": "D:/stretheus/project",
         "project_suffix": ".timeline.json",
         "autosave_sec": 0,
         "keep_project_file": true,
@@ -248,9 +248,9 @@
             ],
             "archive_suffix": ".archive",
             "recent_archive": [
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938439428.archive.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2916963434.archive.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2910070011.archive.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2912229276.archive.timeline.json"
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2910070011.archive.timeline.json"
             ],
             "keep_audio": true,
             "sidecar_tolerance_sec": 0.5,
@@ -262,7 +262,9 @@
                 "enabled": true,
                 "window_width": 980,
                 "window_height": 620,
-                "extra_dirs": [],
+                "extra_dirs": [
+                    "D:/stretheus/work"
+                ],
                 "scan_recursive": false,
                 "max_items": 100,
                 "sort": "updated_desc",
@@ -871,6 +873,55 @@
             "drop_zone_ratio": 0.6,
             "drop_zone_min_height_px": 140,
             "show_file_row": false
+        }
+    },
+    "tutorial": {
+        "enabled": true,
+        "auto_start": true,
+        "version": 1,
+        "manual_url": "",
+        "state": {
+            "wizard_done": true,
+            "skipped": true,
+            "done_chapters": [
+                "timeline",
+                "clip",
+                "archive",
+                "settings"
+            ],
+            "pending_chapters": [
+                "timeline",
+                "archive_timeline"
+            ],
+            "seen_version": 1
+        },
+        "chapters": {
+            "clip": true,
+            "archive": true,
+            "settings": true,
+            "timeline": true,
+            "archive_timeline": true
+        },
+        "overlay": {
+            "dim_opacity": 0.55,
+            "hole_padding_px": 8,
+            "hole_radius_px": 10,
+            "bubble_width_px": 360,
+            "bubble_margin_px": 16,
+            "follow_interval_ms": 200,
+            "advance_keys": [
+                "Return",
+                "Enter",
+                "Right"
+            ],
+            "skip_key": "Escape",
+            "target_wait_ms": 2000
+        },
+        "wizard": {
+            "width_px": 720,
+            "height_px": 520,
+            "login_timeout_sec": 180,
+            "suggest_project_subdir": "Stretheus/projects"
         }
     }
 }

@@ -164,6 +164,7 @@
             <span class="module">gui/account_tab</span>
             <span class="module">gui/subscription_window</span>
             <span class="module">gui/points_indicator</span>
+            <span class="module">gui/tutorial/*</span>
             <span class="module">gui/theme</span>
         </div>
         <div class="layer">
@@ -289,7 +290,7 @@
        (実測: 縦素材 1 本で 1920x1080 の VOD が 606x340 になった)。
        焼き付いた設定は <code>_migrate_runtime_canvas</code> が起動時に 1 度だけ直す。</p>
 
-    <h3>セクション一覧 (全 19)</h3>
+    <h3>セクション一覧 (全 20)</h3>
     <table>
         <thead><tr><th>セクション</th><th>内容</th></tr></thead>
         <tbody>
@@ -312,6 +313,7 @@
             <tr><td><code>telemetry</code></td><td>ログ送信の有無・保持日数・キュー上限・送信間隔</td></tr>
             <tr><td><code>blur</code></td><td>有効/無効・UI 表示・検出モデル・追従・描画・編集画面</td></tr>
             <tr><td><code>ui</code></td><td>言語・テーマ・アクセント・ガラスの不透明度・背景・メイン画面の寸法</td></tr>
+            <tr><td><code>tutorial</code></td><td>初回チュートリアル。有効/自動表示・章ごとの ON/OFF・コーチマークとウィザードの寸法と、<strong>進行状態</strong> <code>tutorial.state</code> (ウィザード完了・スキップ・完了した章・予約した章)</td></tr>
         </tbody>
     </table>
 
@@ -327,6 +329,7 @@
             <tr><td><code>archive.combine.enabled</code></td><td>true</td><td>クリップを 1 本へ結合</td></tr>
             <tr><td><code>blur.ui_enabled</code></td><td>false</td><td>編集画面からぼかしを指定できるか</td></tr>
             <tr><td><code>export.resolve.enabled</code></td><td>true</td><td>Resolve 出力ボタンを出すか</td></tr>
+            <tr><td><code>tutorial.enabled</code></td><td>true</td><td>false で初回チュートリアルも設定タブも出さない</td></tr>
         </tbody>
     </table>
 
@@ -337,6 +340,8 @@
         <li>既定値を変えて既存値も直したいときは移行フラグで 1 回だけ書き換える
             (<code>metric_migrated</code> / <code>ripple_delete_migrated</code> ほか)</li>
         <li>既存キーの意味・型は変えない。意味を変えるなら新しいキーを足す</li>
+        <li>チュートリアルの進行状態 <code>tutorial.state</code> だけは保存の出口で<strong>ファイル側の現行値</strong>を採る
+            (設定画面を開いたまま章が進んでも、その後の「保存」で巻き戻らないようにするため)</li>
     </ul>
 </section>
 
