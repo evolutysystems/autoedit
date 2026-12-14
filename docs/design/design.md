@@ -377,7 +377,8 @@ Timeline 編集画面 / 字幕一覧 / アーカイブ結果画面の「DaVinci 
 | `blur_overlay` / `blur/*` | 囲んだ場所を追いかけてマスク動画を作り、`alphamerge` で焼き込む |
 | `watermark_overlay` | 透かしの描画 (`watermark.*`)。入れるか否かはサーバーの応答だけで決まる |
 | `concat_processor` | OP/ED の結合 (従来フロー)。解像度/SAR を揃えてから concat |
-| `ffmpeg_runner` | コマンド組み立て・実行・ffprobe (寸法 / 尺)・同梱 FFmpeg の可用性確認 |
+| `ffmpeg_runner` | コマンド組み立て・実行・ffprobe (寸法 / 尺)・同梱 FFmpeg の可用性確認・**GPU エンコーダの採否と `-crf` の読み替え・失敗時の CPU 再試行** |
+| `utils/hwaccel` | **GPU (ハードウェアエンコーダ) が使えるかの判定**。画面アダプタをレジストリから読み、候補を 6 フレームだけ実エンコードして確かめる。結果は `ffmpeg.hardware_probe` に覚える |
 
 ### 4.3 Timeline
 
@@ -538,7 +539,7 @@ Timeline
 | `loudness` | 目標 I / TP / LRA、2 パス、出力の検証と補正 | 正規化 |
 | `preview` | 字幕プレビュー (尺・寸法・プリセット・音声) | 字幕一覧画面 |
 | `timeline` | 編集画面の全設定 (プロジェクト・トラック・SE トラック・文字寄せ・アニメーション・ショートカット・プレビュー・プロキシ・波形・UI 寸法・ヘルプ) | Timeline |
-| `ffmpeg` | 実行ファイルのパス、コーデック、出力寸法/FPS、品質プロファイル、進捗タイムアウト | 全 FFmpeg 実行 |
+| `ffmpeg` | 実行ファイルのパス、コーデック、出力寸法/FPS、品質プロファイル、進捗タイムアウト、**GPU 書き出し** (`hardware_encode` / `hardware_scope` / `hardware_probe` / `hardware_quality`) | 全 FFmpeg 実行 |
 | `vertical` | 縦動画のキャンバス・字幕配置・切り抜き (crop) の既定 | 縦動画 |
 | `logging` | ログの出力先とレベル | 全体 |
 | `archive` | 取得 (twitch-dl)・認証・採点 (方式 A の重み)・マーカー・区間追加・見積り・クリップ処理・結合・イントロカード | 経路 B |

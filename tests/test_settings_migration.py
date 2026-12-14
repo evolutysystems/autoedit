@@ -599,3 +599,83 @@ class BlurSettingsTest(unittest.TestCase):
         self.assertTrue(off["loudness"]["two_pass"])
         self.assertEqual(off["loudness"]["audio_bitrate"], "192k")
         del app
+
+
+# GPU 書き出しの設定 (docs/request/ver16/resolve.md §4)
+#
+# ffmpeg は長らく入れ子を持たないセクションで、入れ子の既定補完
+# (_fill_nested_defaults) の対象外だった。ver16 で hardware_probe /
+# hardware_quality という入れ子が増えたため、補完が効くかをここで押さえる。
+class HardwareEncodeSettingsTest(unittest.TestCase):
+
+    # 既定値は「自動判定・全工程・判定前は CPU」
+    def test_default_settings(self):
+        ffmpeg = sw.DEFAULT_SETTINGS["ffmpeg"]
+        self.assertEqual(ffmpeg["hardware_encode"], "auto")
+        self.assertEqual(ffmpeg["hardware_scope"], "all")
+        self.assertEqual(ffmpeg["hardware_probe"]["encoder"], "")
+        self.assertEqual(ffmpeg["hardware_probe"]["failures"], 0)
+        # 候補 3 つぶんの品質設定があり、どれも -crf を使わない (libx264 専用のため)
+        for encoder in ("h264_qsv", "h264_nvenc", "h264_amf"):
+            entry = ffmpeg["hardware_quality"][encoder]
+            self.assertNotEqual(entry["quality_opt"], "-crf")
+            self.assertIn("intermediate_quality", entry)
+
+    # 更新で入った既存利用者の setting.json に GPU 関連のキーが補完される
+    def test_hardware_keys_are_filled(self):
+        data = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        data["ffmpeg"] = copy.deepcopy(data["ffmpeg"])
+        for key in ("hardware_encode", "hardware_scope",
+                    "hardware_probe", "hardware_quality"):
+            data["ffmpeg"].pop(key, None)                        # ver16 より前の形
+        merged = sw._merge_with_defaults(data)
+        self.assertTrue(sw._normalize_legacy_values(merged),
+                        "補完した場合は永続化のため True を返すこと")
+        ffmpeg = merged["ffmpeg"]
+        self.assertEqual(ffmpeg["hardware_encode"], "auto")
+        self.assertEqual(ffmpeg["hardware_probe"]["encoder"], "")
+        self.assertIn("h264_qsv", ffmpeg["hardware_quality"])
+
+    # 入れ子の一部だけ古い場合も、足りないキーだけ埋まる (既存値は変えない)
+    def test_partial_hardware_quality_is_filled(self):
+        data = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        data["ffmpeg"] = copy.deepcopy(data["ffmpeg"])
+        data["ffmpeg"]["hardware_quality"] = {
+            "h264_qsv": {"quality_opt": "-global_quality", "quality": 23},
+        }
+        merged = sw._merge_with_defaults(data)
+        self.assertTrue(sw._normalize_legacy_values(merged))
+        table = merged["ffmpeg"]["hardware_quality"]
+        self.assertEqual(table["h264_qsv"]["quality"], 23,    # 利用者の値は温存する
+                         "既存のユーザー値を上書きしないこと")
+        self.assertIn("h264_nvenc", table)                    # 足りない候補は埋まる
+
+    # 配布する setting.json には開発端末の判定結果が入っていないこと
+    def test_shipped_settings_has_no_probe_result(self):
+        import json
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "src", "settings", "setting.json")
+        with io.open(path, encoding="utf-8-sig") as handle:
+            shipped = json.load(handle)
+        probe = shipped.get("ffmpeg", {}).get("hardware_probe", {})
+        self.assertEqual(probe.get("encoder", ""), "",
+                         "配布 setting.json に判定結果が焼き付いています")
+        self.assertEqual(probe.get("fingerprint", ""), "")
+
+    # 設定画面が settings を丸ごと保存しても判定結果が巻き戻らない (§2.4)
+    def test_probe_is_kept_from_file(self):
+        stored = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        stored["ffmpeg"] = copy.deepcopy(stored["ffmpeg"])
+        stored["ffmpeg"]["hardware_probe"] = {
+            "fingerprint": "fp", "encoder": "h264_qsv",
+            "checked_at": "2026-12-14T00:00:00", "failures": 0,
+        }
+        payload = copy.deepcopy(sw.DEFAULT_SETTINGS)             # 画面が持つ古い値
+        with mock.patch.object(sw, "_read_settings_file", return_value=stored):
+            cleaned = sw._keep_hardware_probe_from_file(payload)
+        self.assertEqual(cleaned["ffmpeg"]["hardware_probe"]["encoder"], "h264_qsv")
+        # 判定結果を持たない保存要求は素通しする
+        without = {"general": {}}
+        with mock.patch.object(sw, "_read_settings_file", return_value=stored):
+            self.assertIs(sw._keep_hardware_probe_from_file(without), without)
