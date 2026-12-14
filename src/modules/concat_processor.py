@@ -76,7 +76,7 @@ def concat(parts, output_path, ffmpeg_settings, total_duration=0.0, on_progress=
         output_path,
     ]
     ffmpeg_runner.execute(cmd, total_duration=total_duration, on_progress=on_progress,
-                          cancel_cb=cancel_cb)
+                          cancel_cb=cancel_cb, ffmpeg_settings=ffmpeg_settings)
     return output_path
 
 

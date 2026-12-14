@@ -1185,6 +1185,53 @@ DEFAULT_SETTINGS = {
         #   "custom" は展開せず現在値を保つ (setting.json を手で書いた値を壊さない)。
         # 新規インストールの既定は "standard"、既存利用者は "custom" のままになる。
         "quality_profile": "standard",
+        # ハードウェア (GPU) エンコードの使い方 (ver16 resolve §4)。
+        #   "auto" : 最初の書き出しの前に 1 回だけ判定し、使えるなら使う (既定 / Q5)
+        #   "off"  : 判定もせず、従来どおり video_codec (libx264) で書き出す
+        #   その他 : "h264_qsv" のようにエンコーダ名を直接指定する (切り分け用)
+        "hardware_encode": "auto",
+        # GPU を使う範囲 (切り戻し用 / ver16 resolve §3.3)。
+        #   "all" : 中間ファイルも最終出力も GPU (既定 / Q3)
+        #   "intermediate_only" / "final_only" で片方だけに絞れる
+        "hardware_scope": "all",
+        # 判定の結果。**アプリが書く値で、手で書くものではない** (ver16 resolve §2.3)。
+        # 指紋が変わる (GPU・ドライバ・FFmpeg・アプリの更新) と測り直す。
+        "hardware_probe": {
+            "fingerprint": "",
+            "encoder": "",            # "" = CPU で書き出す
+            "checked_at": "",
+            "failures": 0,            # 実ジョブでの失敗回数 (2 回で CPU 固定 / §5)
+        },
+        # エンコーダごとの品質指定 (ver16 resolve §3.1)。
+        # -crf は libx264 専用のため、ハードウェアでは別のオプション名へ読み替える。
+        #   quality              : 最終出力の品質値
+        #   intermediate_quality : 中間ファイルの品質値。中間 → 焼き込みで 2 回エンコード
+        #                          されるため、**最終より締めて**世代損失を抑える (§3.3)
+        #   extra                : レート制御など、常に付ける追加オプション
+        "hardware_quality": {
+            "h264_qsv": {
+                "quality_opt": "-global_quality",
+                "quality": 20,
+                "intermediate_quality": 18,
+                "preset": "medium",
+                "extra": [],
+            },
+            "h264_nvenc": {
+                "quality_opt": "-cq",
+                "quality": 23,
+                "intermediate_quality": 20,
+                "preset": "p4",
+                "extra": ["-rc", "vbr"],
+            },
+            # AMD は検証機が無いため画質を安全側 (高め) に取る (ver16 Q6)
+            "h264_amf": {
+                "quality_opt": "-qp_i",
+                "quality": 22,
+                "intermediate_quality": 20,
+                "preset": "",
+                "extra": ["-rc", "cqp"],
+            },
+        },
     },
     # 縦動画(YouTube Shorts / TikTok)対応 (request14 / resolve14)
     # 縦検出時のみ有効。フォント/改行/配置/余白は横(subtitle)設定を上書きする。
@@ -1784,6 +1831,8 @@ def _normalize_legacy_values(merged):
         changed = True
     if _fill_tutorial_nested_defaults(merged):
         changed = True
+    if _fill_ffmpeg_nested_defaults(merged):
+        changed = True
     if _migrate_ripple_delete(merged):
         changed = True
     if _migrate_preview_proxy_mode(merged):
@@ -1988,6 +2037,13 @@ def _fill_tutorial_nested_defaults(merged):
     return _fill_nested_defaults(merged, "tutorial")
 
 
+# ffmpeg セクションの入れ子 (hardware_probe / hardware_quality) も補完する
+# (ver16 resolve §4)。ここを補完しないと、更新で入った既存利用者の setting.json に
+# GPU 関連のキーがまったく現れない (ver15 の tutorial.state と同じ落とし穴)。
+def _fill_ffmpeg_nested_defaults(merged):
+    return _fill_nested_defaults(merged, "ffmpeg")
+
+
 # 指定セクションの入れ子辞書について、欠落キーを既定で再帰的に補完する。
 # _merge_with_defaults はセクション単位の浅いマージのため、入れ子辞書はユーザー値で
 # まるごと置き換わり、新バージョンで増えたキーが setting.json へ現れない。
@@ -2148,6 +2204,58 @@ def _keep_tutorial_state_from_file(payload):
     return cleaned
 
 
+# GPU の判定結果だけをファイル側の現行値へ戻す (ver16 resolve §2.4)。
+#
+# 理由はチュートリアルの進行状態とまったく同じ。判定は「最初の書き出しの直前」に走るため、
+# 設定画面や Timeline 編集画面を開いたまま書き出すと、画面が持つ古い settings の保存で
+# 判定結果が消え、次の書き出しでまた 1〜2 秒かけて測り直すことになる。
+#
+# 対象は ffmpeg.hardware_probe だけ。hardware_encode のように
+# 「利用者が設定画面で変える値」は通常どおり保存させる。
+def _keep_hardware_probe_from_file(payload):
+    if not isinstance(payload, dict):
+        return payload
+    ffmpeg = payload.get("ffmpeg")
+    if not isinstance(ffmpeg, dict) or "hardware_probe" not in ffmpeg:
+        return payload              # 判定結果を持たない保存要求は素通し
+    stored = _read_settings_file()
+    if not isinstance(stored, dict):
+        return payload              # ファイルが無い/壊れている初回はそのまま書く
+    stored_ffmpeg = stored.get("ffmpeg")
+    if not isinstance(stored_ffmpeg, dict):
+        return payload
+    stored_probe = stored_ffmpeg.get("hardware_probe")
+    if not isinstance(stored_probe, dict) or stored_probe == ffmpeg.get("hardware_probe"):
+        return payload              # 同じなら複製しない
+    cleaned = copy.deepcopy(payload)
+    cleaned["ffmpeg"]["hardware_probe"] = copy.deepcopy(stored_probe)
+    return cleaned
+
+
+# GPU の判定結果だけを setting.json へ書く (ver16 resolve §2.4)。
+#
+# ファイルを読み直して ffmpeg.hardware_probe を差し替えて書くため、
+# 画面が持つ古い設定で他の節を巻き戻すことがない。
+# 書き込みに失敗しても例外は投げない (判定の失敗で書き出しを止めない)。
+def save_hardware_probe(probe):
+    if not isinstance(probe, dict):
+        return False
+    data = _read_settings_file()
+    if not isinstance(data, dict):
+        data = copy.deepcopy(DEFAULT_SETTINGS)
+    ffmpeg = data.get("ffmpeg")
+    if not isinstance(ffmpeg, dict):
+        ffmpeg = copy.deepcopy(DEFAULT_SETTINGS["ffmpeg"])
+        data["ffmpeg"] = ffmpeg
+    ffmpeg["hardware_probe"] = copy.deepcopy(probe)
+    try:
+        _write_settings_file(data)
+    except OSError:
+        _logger.warning("GPU の判定結果を保存できませんでした", exc_info=True)
+        return False
+    return True
+
+
 # チュートリアルの進行状態だけを setting.json へ書く (ver15 resolve §2.4)。
 #
 # ファイルを読み直して tutorial.state を差し替えて書くため、
@@ -2221,6 +2329,8 @@ def save_settings(settings):
     payload = output_profile.without_runtime_canvas(settings)
     # 同じ理由で、チュートリアルの進行状態はファイル側の現行値を採る (ver15 D3)
     payload = _keep_tutorial_state_from_file(payload)
+    # GPU の判定結果も同じ (ver16 §2.4)
+    payload = _keep_hardware_probe_from_file(payload)
     _write_settings_file(payload)
 
 

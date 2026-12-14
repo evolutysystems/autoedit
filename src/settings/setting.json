@@ -554,6 +554,43 @@
         "intermediate_preset": "",
         "intermediate_crf": "",
         "quality_profile": "custom",
+        "hardware_encode": "auto",
+        "hardware_scope": "all",
+        "hardware_probe": {
+            "fingerprint": "",
+            "encoder": "",
+            "checked_at": "",
+            "failures": 0
+        },
+        "hardware_quality": {
+            "h264_qsv": {
+                "quality_opt": "-global_quality",
+                "quality": 20,
+                "intermediate_quality": 18,
+                "preset": "medium",
+                "extra": []
+            },
+            "h264_nvenc": {
+                "quality_opt": "-cq",
+                "quality": 23,
+                "intermediate_quality": 20,
+                "preset": "p4",
+                "extra": [
+                    "-rc",
+                    "vbr"
+                ]
+            },
+            "h264_amf": {
+                "quality_opt": "-qp_i",
+                "quality": 22,
+                "intermediate_quality": 20,
+                "preset": "",
+                "extra": [
+                    "-rc",
+                    "cqp"
+                ]
+            }
+        },
         "progress_timeout_sec": 600
     },
     "vertical": {

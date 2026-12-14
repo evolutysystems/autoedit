@@ -8,7 +8,7 @@ import sys
 
 from ..exceptions import DiskSpaceError, FFmpegError
 from ..i18n import tr
-from ..utils import disk
+from ..utils import disk, hwaccel
 from ..utils.logger import get_logger
 from ..utils.proc import no_window_creationflags
 from ..utils.progress import run_ffmpeg_progress
@@ -343,8 +343,39 @@ def _output_path_of(command):
 # 失敗時は FFmpegError を送出
 # progress_timeout_sec : 無進捗タイムアウト秒数 (0 以下で監視無効)
 # cancel_cb            : 中止の問い合わせ (resolve3 R9-5)。省略時は従来と同一。
+# ffmpeg_settings      : 渡すと、GPU エンコードで落ちたときに CPU で 1 回やり直す
+#                        (ver16 resolve §5)。省略時は従来と完全に同一の挙動。
 def execute(command, total_duration=0.0, on_progress=None, progress_timeout_sec=0,
-            cancel_cb=None):
+            cancel_cb=None, ffmpeg_settings=None, audio_codec=None):
+    try:
+        return _execute_once(command, total_duration, on_progress,
+                             progress_timeout_sec, cancel_cb)
+    except FFmpegError:
+        retry = _hardware_retry_command(command, ffmpeg_settings, audio_codec)
+        if retry is None:
+            raise
+    return _execute_once(retry, total_duration, on_progress,
+                         progress_timeout_sec, cancel_cb)
+
+
+# GPU で落ちたときの CPU 用コマンドを返す (やり直さないときは None) / ver16 §5
+#
+# 容量不足 (DiskSpaceError) とキャンセルは、そもそも FFmpegError では来ないため
+# ここへは入らない (原因が別で、CPU でやり直しても直らない)。
+def _hardware_retry_command(command, ffmpeg_settings, audio_codec):
+    if not isinstance(ffmpeg_settings, dict):
+        return None
+    retry = cpu_fallback_command(command, ffmpeg_settings, audio_codec)
+    if retry is None:
+        return None
+    _logger.warning("GPU での書き出しに失敗したため CPU でやり直します")
+    note_hardware_failure(ffmpeg_settings)
+    return retry
+
+
+# 1 回だけ実行する (従来の execute の中身)
+def _execute_once(command, total_duration=0.0, on_progress=None, progress_timeout_sec=0,
+                  cancel_cb=None):
     returncode, stderr_tail = run_ffmpeg_progress(
         command,
         total_duration=total_duration,
@@ -401,7 +432,18 @@ def execute_capture(command, total_duration=0.0, on_progress=None, progress_time
 
 
 # 出力品質オプションを setting.json の ffmpeg セクションから構築する
+#
+# GPU (ハードウェアエンコーダ) を使う設定のときは -c:v と品質指定だけを読み替える
+# (ver16 resolve §3.1)。使わないときは**従来と完全に同一の列**を返す。
 def build_encode_options(ffmpeg_settings):
+    encoder = hardware_encoder(ffmpeg_settings)
+    if encoder:
+        return [
+            "-c:v", encoder,
+            *hardware_quality_options(ffmpeg_settings, encoder),
+            "-c:a", ffmpeg_settings.get("audio_codec", "aac"),
+            *audio_bitrate_options(ffmpeg_settings),
+        ]
     return [
         "-c:v", ffmpeg_settings.get("video_codec", "libx264"),
         "-preset", ffmpeg_settings.get("preset", "medium"),
@@ -437,6 +479,16 @@ def audio_bitrate_options(ffmpeg_settings, audio_codec=None):
 def build_intermediate_encode_options(ffmpeg_settings, audio_codec=None):
     if not audio_codec:
         return build_encode_options(ffmpeg_settings)
+    # GPU を使うときは中間用の品質値で読み替える (ver16 resolve §3.3)。
+    # 中間 → 焼き込みで 2 回エンコードされるため、中間は**最終より締める**。
+    encoder = hardware_encoder(ffmpeg_settings, intermediate=True)
+    if encoder:
+        return [
+            "-c:v", encoder,
+            *hardware_quality_options(ffmpeg_settings, encoder, intermediate=True),
+            "-c:a", str(audio_codec),
+            *audio_bitrate_options(ffmpeg_settings, audio_codec),
+        ]
     # 映像の指定までは共通で、音声は指定のコーデックへ差し替える。
     # ビットレートは差し替え後のコーデックで判断する (pcm_* には付けない / F11)。
     return [
@@ -469,3 +521,228 @@ def intermediate_suffix(audio_codec, container=".mov", default=".mp4"):
     if str(audio_codec or "").startswith("pcm_"):
         return container or ".mov"
     return default
+
+
+# ------------------------------------------------------------------
+# ハードウェア (GPU) エンコード (docs/request/ver16/resolve.md §2・§3・§5)
+#
+# 判定そのものは utils/hwaccel.py に置き、ここは
+#   ・判定結果を見て「どのエンコーダを使うか」を決める
+#   ・-crf を各社のオプションへ読み替える
+#   ・実ジョブで落ちたときに CPU のコマンドへ差し替える
+# の 3 つを受け持つ。設定を読むだけの純関数に寄せ、副作用は
+# prepare_hardware_encode() と note_hardware_failure() の 2 つだけに閉じる。
+# ------------------------------------------------------------------
+
+# hardware_encode の特別な値 (これ以外はエンコーダ名の直接指定とみなす)
+_HW_AUTO = "auto"
+_HW_OFF = "off"
+
+# GPU を使う範囲 (hardware_scope)
+_HW_SCOPE_ALL = "all"
+_HW_SCOPE_INTERMEDIATE = "intermediate_only"
+_HW_SCOPE_FINAL = "final_only"
+
+
+# hardware_encode の指定を読む (キーが無ければ "" = 使わない)
+#
+# **キーが無い設定では GPU を使わない。** 既定は DEFAULT_SETTINGS 側の "auto" で、
+# load_settings の入れ子補完が全利用者の setting.json へ必ず入れる (§4)。
+# ここで "auto" を既定にしてしまうと、ffmpeg 設定を部分的にしか持たない呼び出し
+# (テストや、設定を組み立てて渡す内部処理) でも判定が走ってしまう。
+def _hardware_mode(settings):
+    return str((settings or {}).get("hardware_encode", "") or "").strip()
+
+
+# 使うハードウェアエンコーダ名を返す (使わないときは "")
+#
+# intermediate=True のときは中間ファイル用の判定になる (hardware_scope / §3.3)。
+# 品質の読み替え表に無いエンコーダは、画質指定が効かないまま書き出してしまうため使わない。
+def hardware_encoder(ffmpeg_settings, intermediate=False):
+    settings = ffmpeg_settings or {}
+    mode = _hardware_mode(settings)
+    if mode.lower() in (_HW_OFF, "", "false", "no"):
+        return ""
+    if not _hardware_scope_allows(settings, intermediate):
+        return ""
+    if mode.lower() == _HW_AUTO:
+        encoder = _probed_encoder(settings)
+    else:
+        encoder = mode               # "h264_qsv" のような直接指定 (切り分け用)
+    if not encoder:
+        return ""
+    if not isinstance(_hardware_quality_entry(settings, encoder), dict):
+        _logger.warning(
+            "ハードウェアエンコーダ %s の品質設定が無いため CPU で書き出します", encoder)
+        return ""
+    return encoder
+
+
+# hardware_scope がその用途を許しているか
+def _hardware_scope_allows(settings, intermediate):
+    scope = str(settings.get("hardware_scope", _HW_SCOPE_ALL) or _HW_SCOPE_ALL).strip().lower()
+    if scope == _HW_SCOPE_INTERMEDIATE:
+        return bool(intermediate)
+    if scope == _HW_SCOPE_FINAL:
+        return not intermediate
+    return True                      # "all" とその他 (未知の値は従来どおり全部)
+
+
+# 判定で選ばれたエンコーダを返す (失敗が上限に達していたら "")
+def _probed_encoder(settings):
+    probe = settings.get("hardware_probe")
+    if not isinstance(probe, dict):
+        return ""
+    if int(probe.get("failures") or 0) >= hwaccel.FAILURE_LIMIT:
+        return ""
+    return str(probe.get("encoder") or "").strip()
+
+
+# エンコーダ 1 つぶんの品質設定を返す
+def _hardware_quality_entry(settings, encoder):
+    table = (settings or {}).get("hardware_quality")
+    if not isinstance(table, dict):
+        return None
+    entry = table.get(str(encoder))
+    return entry if isinstance(entry, dict) else None
+
+
+# ハードウェアエンコーダの品質オプションを組み立てる (§3.1)
+#
+# -crf は libx264 専用のため、エンコーダごとのオプション名 (quality_opt) へ読み替える。
+# intermediate=True では intermediate_quality を使う (無ければ quality)。
+def hardware_quality_options(ffmpeg_settings, encoder, intermediate=False):
+    entry = _hardware_quality_entry(ffmpeg_settings, encoder) or {}
+    options = []
+    preset = str(entry.get("preset", "") or "").strip()
+    if preset:
+        options += ["-preset", preset]
+    quality_opt = str(entry.get("quality_opt", "") or "").strip()
+    if quality_opt:
+        value = entry.get("intermediate_quality") if intermediate else None
+        if value is None:
+            value = entry.get("quality")
+        if value is not None:
+            options += [quality_opt, str(value)]
+    extra = entry.get("extra")
+    if isinstance(extra, (list, tuple)):
+        options += [str(item) for item in extra]
+    return options
+
+
+# 最初の書き出しの前に 1 回だけ GPU を判定する (§2.1)
+#
+# すでに覚えてある判定結果が使える (指紋が一致し、失敗が上限未満) ならそれを使う。
+# 測ったときは setting.json へ覚えさせ、**渡された ffmpeg_settings にも書き戻す**
+# (このジョブからすぐ使えるようにするため)。
+# 判定に失敗しても例外は投げない (書き出しは CPU で続けられる)。
+def prepare_hardware_encode(ffmpeg_settings):
+    settings = ffmpeg_settings
+    if not isinstance(settings, dict):
+        return ""
+    if _hardware_mode(settings).lower() != _HW_AUTO:
+        return hardware_encoder(settings)    # off・直接指定・キー無し。測る必要がない
+    exe = get_ffmpeg_exe(settings)
+    adapters = hwaccel.video_adapters()
+    app_version = _app_version()
+    probe = settings.get("hardware_probe")
+    if hwaccel.is_probe_valid(probe, adapters, exe, app_version):
+        return hardware_encoder(settings)
+    try:
+        result = hwaccel.probe(
+            exe, adapters, app_version,
+            quality_resolver=lambda name: hardware_quality_options(settings, name),
+        )
+    except Exception:                        # noqa: BLE001 (判定の失敗で書き出しを止めない)
+        _logger.warning("GPU の判定に失敗しました (CPU で続行します)", exc_info=True)
+        return ""
+    settings["hardware_probe"] = result
+    _save_hardware_probe(result)
+    return hardware_encoder(settings)
+
+
+# 実ジョブで落ちたことを覚える (§5)
+#
+# 2 回失敗したら encoder を空へ戻し、以後は CPU で動かす
+# (毎回 2 度手間になるのを防ぐ)。
+def note_hardware_failure(ffmpeg_settings):
+    if not isinstance(ffmpeg_settings, dict):
+        return
+    probe = ffmpeg_settings.get("hardware_probe")
+    if not isinstance(probe, dict):
+        return
+    probe["failures"] = int(probe.get("failures") or 0) + 1
+    if probe["failures"] >= hwaccel.FAILURE_LIMIT:
+        _logger.warning(
+            "GPU での書き出しが %d 回失敗したため、以後は CPU で書き出します",
+            probe["failures"])
+        probe["encoder"] = ""
+    _save_hardware_probe(probe)
+
+
+# 判定結果を setting.json へ覚えさせる
+#
+# settings_window は PySide6 を読み込むため、**ここでだけ遅延 import する**
+# (ffmpeg_runner を import しただけで Qt が立ち上がらないようにするため)。
+def _save_hardware_probe(probe):
+    try:
+        from ..settings.settings_window import save_hardware_probe  # noqa: PLC0415
+        save_hardware_probe(probe)
+    except Exception:                        # noqa: BLE001 (保存の失敗で処理を止めない)
+        _logger.warning("GPU の判定結果を保存できませんでした", exc_info=True)
+
+
+# アプリの版を返す (指紋に混ぜる / §2.3)
+def _app_version():
+    try:
+        from ..version import __version__     # noqa: PLC0415
+        return str(__version__)
+    except Exception:                        # noqa: BLE001
+        return ""
+
+
+# ハードウェアエンコードのコマンドを CPU 用へ差し替える (§5)
+#
+# build_encode_options が作った**連続した並び**をそのまま探して置き換える。
+# 見つからなければ (呼び出し側が独自に組んだコマンド) None を返し、やり直さない。
+# intermediate は中間ファイル用に組まれたコマンドかどうか。
+def cpu_fallback_command(command, ffmpeg_settings, audio_codec=None):
+    if not command:
+        return None
+    items = [str(item) for item in command]
+    for intermediate in (False, True):
+        encoder = hardware_encoder(ffmpeg_settings, intermediate=intermediate)
+        if not encoder:
+            continue
+        hardware = ["-c:v", encoder,
+                    *hardware_quality_options(ffmpeg_settings, encoder,
+                                              intermediate=intermediate)]
+        start = _find_subsequence(items, hardware)
+        if start < 0:
+            continue
+        cpu = _cpu_video_options(ffmpeg_settings, intermediate, audio_codec)
+        return items[:start] + cpu + items[start + len(hardware):]
+    return None
+
+
+# CPU (libx264) 用の映像オプションだけを返す
+def _cpu_video_options(ffmpeg_settings, intermediate, audio_codec):
+    settings = ffmpeg_settings or {}
+    if intermediate and audio_codec:
+        return ["-c:v", settings.get("video_codec", "libx264"),
+                "-preset", intermediate_preset(settings),
+                "-crf", intermediate_crf(settings)]
+    return ["-c:v", settings.get("video_codec", "libx264"),
+            "-preset", settings.get("preset", "medium"),
+            "-crf", str(settings.get("crf", 20))]
+
+
+# items の中から needle (連続した並び) の開始位置を返す。無ければ -1。
+def _find_subsequence(items, needle):
+    if not needle:
+        return -1
+    last = len(items) - len(needle)
+    for index in range(last + 1):
+        if items[index:index + len(needle)] == needle:
+            return index
+    return -1

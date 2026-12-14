@@ -9,7 +9,12 @@
 # CUDA 不使用方針 (docs/request/resolve8.md): 音声認識は CPU 実行に統一したため、
 # CUDA ランタイム DLL (nvidia-*-cu12) の同梱は廃止した。これにより配布ペイロードを
 # 大幅に削減し、GitHub Releases の 1ファイル 2GiB 上限に収めやすくする。
+#
+# ver16 (GPU 書き出し) でもこの方針は変わらない。h264_qsv / h264_nvenc / h264_amf は
+# 同梱 FFmpeg に既に入っており、必要な DLL はいずれも利用者の GPU ドライバ同梱である
+# (nvcuda.dll は CUDA Toolkit ではなくドライバ側)。**同梱物は 1 つも増えない。**
 
+import copy
 import json
 import os
 import re
@@ -38,6 +43,17 @@ _BLANKED_GENERAL_KEYS = ('video_directory', 'opening_video', 'ending_video', 'ou
 _EMPTIED_LIST_PATHS = (
     ('timeline', 'project', 'recent'),
     ('timeline', 'project', 'recent_archive'),
+)
+
+# 「アプリが書く状態」を既定へ戻してから同梱する (ver16 resolve §4)。
+#
+# パスを含まないため下の絶対パス検査には引っかからないが、開発端末の状態が
+# そのまま全利用者へ渡ると実害が出る値である。
+#   ffmpeg.hardware_probe : 開発端末の GPU 判定結果 (指紋ごと載ると、利用者の PC で
+#                           測り直されるまで的外れなエンコーダを使おうとする)
+_RESET_STATE_PATHS = (
+    (('ffmpeg', 'hardware_probe'),
+     {'fingerprint': '', 'encoder': '', 'checked_at': '', 'failures': 0}),
 )
 
 # ドライブレター付きの絶対パスと UNC パス
@@ -75,6 +91,16 @@ def _build_shipped_settings(source='settings/setting.json'):
                 break
         if isinstance(node, dict) and node.get(keys[-1]):
             node[keys[-1]] = []
+
+    # アプリが書く状態を既定へ戻す (ver16 resolve §4)
+    for keys, default in _RESET_STATE_PATHS:
+        node = data
+        for key in keys[:-1]:
+            node = node.get(key) if isinstance(node, dict) else None
+            if node is None:
+                break
+        if isinstance(node, dict) and keys[-1] in node:
+            node[keys[-1]] = copy.deepcopy(default)
 
     # 空へ戻すキーは既知のものだけ。上で拾えない場所 (新しい設定項目や
     # recent/extra_dirs のような一覧) に絶対パスが残っていたら、

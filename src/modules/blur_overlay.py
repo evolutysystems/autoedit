@@ -121,6 +121,7 @@ def apply(input_path, output_path, mask_path, canvas_size, cfg, ffmpeg_cfg,
         total_duration=total_duration,
         on_progress=on_progress,
         progress_timeout_sec=ffmpeg_runner.get_progress_timeout_sec(ffmpeg_cfg),
+        ffmpeg_settings=ffmpeg_cfg,
     )
     return output_path
 
