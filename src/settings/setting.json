@@ -5,9 +5,9 @@
         "opening_enabled": false,
         "ending_video": "",
         "ending_enabled": false,
-        "output_directory": "D:/stretheus/output",
+        "output_directory": "",
         "auto_update_check": true,
-        "work_directory": "D:/stretheus/work",
+        "work_directory": "",
         "min_free_space_gb": 20,
         "cleanup_stale_work_hours": 24
     },
@@ -211,7 +211,7 @@
     },
     "timeline": {
         "enabled": true,
-        "project_dir": "D:/stretheus/project",
+        "project_dir": "",
         "project_suffix": ".timeline.json",
         "autosave_sec": 0,
         "keep_project_file": true,
@@ -248,9 +248,9 @@
             ],
             "archive_suffix": ".archive",
             "recent_archive": [
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2938439428.archive.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2916963434.archive.timeline.json",
-                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2910070011.archive.timeline.json"
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2910070011.archive.timeline.json",
+                "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2912229276.archive.timeline.json"
             ],
             "keep_audio": true,
             "sidecar_tolerance_sec": 0.5,
@@ -262,9 +262,7 @@
                 "enabled": true,
                 "window_width": 980,
                 "window_height": 620,
-                "extra_dirs": [
-                    "D:/stretheus/work"
-                ],
+                "extra_dirs": [],
                 "scan_recursive": false,
                 "max_items": 100,
                 "sort": "updated_desc",
@@ -881,19 +879,11 @@
         "version": 1,
         "manual_url": "",
         "state": {
-            "wizard_done": true,
-            "skipped": true,
-            "done_chapters": [
-                "timeline",
-                "clip",
-                "archive",
-                "settings"
-            ],
-            "pending_chapters": [
-                "timeline",
-                "archive_timeline"
-            ],
-            "seen_version": 1
+            "wizard_done": false,
+            "skipped": false,
+            "done_chapters": [],
+            "pending_chapters": [],
+            "seen_version": 0
         },
         "chapters": {
             "clip": true,
