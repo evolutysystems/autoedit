@@ -11,7 +11,6 @@
 # (PySide6 を import しない)。保存だけは settings_window の
 # save_tutorial_state() へ委ね、setting.json の読み書きを 1 か所に保つ。
 import copy
-import os
 
 from ...settings.settings_window import DEFAULT_SETTINGS, save_tutorial_state
 from ...utils.logger import get_logger
@@ -62,9 +61,15 @@ def is_chapter_enabled(settings, chapter):
 
 # 初回起動か (= ウィザードを自動で開くか / resolve §2.2・§11)
 #
-# 「まだ見ていない」だけでは足りない。更新で入った既存利用者にも
-# tutorial.state が新規キーとして足されるため、**使った痕跡**があれば初回と見なさない
-# (ver15 Q3: 既存利用者には自動で出さない)。
+# 判定は tutorial.state だけで行う。「まだ見ていない人には出す」であり、
+# 新規の利用者か更新で入った既存利用者かは問わない。
+#
+# ver15 Q3 では「既存利用者には自動で出さない」と決め、使った痕跡
+# (プロジェクト履歴・出力先の変更) があれば初回と見なさない実装にしていたが、
+# **ver15 リリース後は全利用者に一度チュートリアルを見せる**方針へ変更した
+# (2026-12-14 / §11 を参照)。更新で入った既存利用者の setting.json には
+# tutorial.state が新規キーとして足される (wizard_done=false) ため、
+# 更新後の初回起動で一度だけ開き、見るかスキップすれば以降は出ない。
 def is_first_run(settings):
     cfg = config(settings)
     if not cfg["enabled"] or not cfg["auto_start"]:
@@ -72,32 +77,7 @@ def is_first_run(settings):
     state = cfg["state"]
     if state.get("wizard_done") or state.get("skipped"):
         return False
-    return not has_usage_traces(settings)
-
-
-# このアプリを既に使った痕跡があるか (resolve §11)
-#   ・保存したプロジェクトの履歴がある (クリップ用 / アーカイブ用のどちらでも)
-#   ・出力先を自分で変えている (インストーラの既定 = 利用者の動画フォルダ以外)
-def has_usage_traces(settings):
-    project = (settings or {}).get("timeline", {}).get("project", {})
-    for key in ("recent", "recent_archive"):
-        if [path for path in (project.get(key) or []) if str(path).strip()]:
-            return True
-    output_dir = str((settings or {}).get("general", {})
-                     .get("output_directory", "") or "").strip()
-    if output_dir and not _is_default_video_dir(output_dir):
-        return True
-    return False
-
-
-# 利用者の動画フォルダ (インストーラが既定で入れる場所) かどうか
-def _is_default_video_dir(path):
-    home = os.path.expanduser("~")
-    default = os.path.join(home, "Videos")
-    try:
-        return os.path.normcase(os.path.abspath(path)) == os.path.normcase(default)
-    except (OSError, ValueError):
-        return False
+    return True
 
 
 # ------------------------------------------------------------------

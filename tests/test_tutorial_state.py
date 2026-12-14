@@ -2,7 +2,8 @@
 # 実行: python -m unittest discover -s tests
 #
 # 重点:
-#   ・初回判定: 既存利用者 (更新で入った人) には自動で出さないこと (ver15 Q3)
+#   ・初回判定: まだ見ていない人には出し、見た人・スキップした人には出さないこと
+#     (更新で入った既存利用者にも一度だけ出す / 2026-12-14 に ver15 Q3 を変更)
 #   ・進行状態の保存が setting.json の他の節を壊さないこと
 #   ・設定画面など「settings を丸ごと保存する画面」で進行状態が巻き戻らないこと
 #     (ver11 resolve2 の出力キャンバス焼き付きと同じ形の事故 / ver15 D3)
@@ -118,34 +119,27 @@ class FirstRunTest(unittest.TestCase):
         data["tutorial"]["auto_start"] = False
         self.assertFalse(state.is_first_run(data))
 
-    # 保存したプロジェクトの履歴がある人は「既存利用者」なので出さない (ver15 Q3)
-    def test_recent_projects_count_as_usage(self):
+    # 既に使っている人 (更新で入った既存利用者) にも一度は出す
+    # (ver15 Q3 の「既存利用者には出さない」を 2026-12-14 に変更した)
+    def test_existing_user_still_gets_first_run(self):
         for key in ("recent", "recent_archive"):
             data = _fresh()
             data["timeline"]["project"][key] = ["D:/videos/a.timeline.json"]
-            self.assertTrue(state.has_usage_traces(data), key)
-            self.assertFalse(state.is_first_run(data), key)
+            self.assertTrue(state.is_first_run(data), key)
 
-    # 空文字だけの履歴は痕跡とみなさない
-    def test_blank_recent_is_not_usage(self):
-        data = _fresh()
-        data["timeline"]["project"]["recent"] = ["", "   "]
-        self.assertFalse(state.has_usage_traces(data))
-        self.assertTrue(state.is_first_run(data))
-
-    # 出力先を自分で変えている人も既存利用者とみなす
-    def test_custom_output_dir_counts_as_usage(self):
+    # 出力先を自分で変えている人にも出す
+    def test_custom_output_dir_still_gets_first_run(self):
         data = _fresh()
         data["general"]["output_directory"] = "E:/exports"
-        self.assertTrue(state.has_usage_traces(data))
-
-    # インストーラが入れる既定 (利用者の動画フォルダ) は痕跡ではない
-    def test_default_video_dir_is_not_usage(self):
-        data = _fresh()
-        data["general"]["output_directory"] = os.path.join(
-            os.path.expanduser("~"), "Videos")
-        self.assertFalse(state.has_usage_traces(data))
         self.assertTrue(state.is_first_run(data))
+
+    # 使用履歴があっても、見た後・スキップ後は出さない (一度きりであること)
+    def test_existing_user_is_not_shown_twice(self):
+        for flag in ("wizard_done", "skipped"):
+            data = _fresh()
+            data["timeline"]["project"]["recent"] = ["D:/videos/a.timeline.json"]
+            data["tutorial"]["state"][flag] = True
+            self.assertFalse(state.is_first_run(data), flag)
 
 
 class StateUpdateTest(_SettingsFileCase):

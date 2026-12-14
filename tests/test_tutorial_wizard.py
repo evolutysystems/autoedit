@@ -210,14 +210,27 @@ class WizardTest(unittest.TestCase):
         self.assertFalse(dialog.was_completed())
         self.assertTrue(self.saved.call_args[0][0]["skipped"])
 
-    # 初回でなければ開かない (更新で入った既存利用者 / Q3)
-    def test_start_if_first_run_skips_existing_user(self):
+    # 一度見た人には開かない (見た後・スキップ後は出さない)
+    def test_start_if_first_run_skips_seen_user(self):
+        from src.gui import tutorial
+        for flag in ("wizard_done", "skipped"):
+            self.settings["tutorial"]["state"] = dict(
+                self.settings["tutorial"]["state"], **{flag: True})
+            with mock.patch.object(wizard, "open_wizard") as opened:
+                started = tutorial.start_if_first_run(self.settings, None)
+            self.assertFalse(started, flag)
+            self.assertFalse(opened.called, flag)
+
+    # 更新で入った既存利用者にも一度だけ開く (2026-12-14 に Q3 を変更)
+    def test_start_if_first_run_opens_for_existing_user(self):
         from src.gui import tutorial
         self.settings["timeline"]["project"]["recent"] = [r"D:\a.timeline.json"]
-        with mock.patch.object(wizard, "open_wizard") as opened:
+        opened = mock.Mock()
+        opened.return_value.was_completed.return_value = False
+        with mock.patch.object(wizard, "open_wizard", opened):
             started = tutorial.start_if_first_run(self.settings, None)
-        self.assertFalse(started)
-        self.assertFalse(opened.called)
+        self.assertTrue(started)
+        self.assertTrue(opened.called)
 
     # 初回なら開き、最後まで見たら章の案内へ繋ぐ
     def test_start_if_first_run_opens_and_chains(self):
