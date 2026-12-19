@@ -367,6 +367,34 @@
               <div class="spacer"></div>
             </div>
 
+            <!-- 取得データ (ver9 keep_vod / ver17 取得データの置き場)。
+                 置き場の行はグリッドの外に置き、欄の直下へ注記 (いま有効な場所・
+                 空き容量・取得物の量) を出す。 -->
+            <div class="section-title" style="margin-top: 6px;">取得データ</div>
+            <div class="note" style="line-height: 1.7;">
+              取得した配信 (VOD)・チャット・Twitch のログイン情報を置く場所です。<br>
+              1 本 10〜25 GB になるため、空きの大きいドライブを指定できます。
+            </div>
+            <div class="row">
+              <span class="label" style="min-width: var(--column-label-width);">置き場</span>
+              <input class="field grow settings-field" type="text"
+                     value="D:\stretheus\archive_work"
+                     placeholder="(空欄 = %LOCALAPPDATA%\Stretheus\archive_work)">
+              <button type="button" class="btn">参照&#8230;</button>
+            </div>
+            <div class="note" style="margin-left: var(--column-label-width);">
+              D:\stretheus\archive_work （空き 521.0 GB / 取得物 9.5 GB）
+            </div>
+            <div class="note" style="line-height: 1.7;">
+              外すと、編集に必要な素材がプロジェクトへ揃った時点で元動画をゴミ箱へ送ります<br>
+              （1 本 10〜25GB の節約）。セクション追加は、必要な区間だけを取得し直して使えます。
+            </div>
+            <div class="row">
+              <span class="label" style="min-width: var(--column-label-width);">取得データ</span>
+              <span class="check"><span class="box"></span>元動画 (VOD) を残す</span>
+              <div class="spacer"></div>
+            </div>
+
             <div class="section-title" style="margin-top: 6px;">テーマ・イントロカード</div>
             <div class="note" style="line-height: 1.7;">
               字幕一覧画面でテーマを入力したクリップに、開始前バッファを復元して<br>
@@ -532,6 +560,14 @@
     <ul>
       <li>役割別カラー (テロップ / アウトライン) だけは横 1 行へ 3 列並べ、各列を「役割名 + 入力欄 + 色見本」の縦積みにする (resolve4 S2 / S3)。</li>
       <li>アーカイブタブのみ見出し (<code>#sectionTitle</code>) と注記をグリッドの外へ置き、節の順序を保っている。</li>
+      <li>
+        「取得データ」節の<strong>置き場</strong> (ver17) は <code>archive.download.work_dir</code>。
+        一般タブの「作業フォルダ」とは別物で、VOD・チャット・Twitch のトークンはこちらに入る。
+        欄には解決後の絶対パスを出し、直下の注記へ「いま有効な場所 (空き / 取得物)」を添える。
+        取得物の実測はタブを開いたときと「参照…」で選んだときだけ行う
+        (打鍵のたびに測るとネットワークドライブで固まるため)。
+        場所を変えて「保存」を押すと「移す / 移さない / やめる」を尋ねる。
+      </li>
       <li>先頭タブ (一般) 選択中だけペイン左上の角丸が外れる (<code>theme.bind_tab_pane_corner</code>)。</li>
       <li>
         チュートリアルタブ (ver15 / 設計案) だけはグリッドを使わず、章 1 行ずつのカードを縦に積む。

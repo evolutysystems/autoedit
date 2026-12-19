@@ -8,7 +8,7 @@
 <body>
 <header class="site-header">
     <h1>Stretheus (autoedit) 設計書</h1>
-    <p class="subtitle">配信アーカイブ → フルテロップ切り抜きの自動化 / 対象 v1.8.6 / 最終更新: 2026-11-20</p>
+    <p class="subtitle">配信アーカイブ → フルテロップ切り抜きの自動化 / 対象 v1.8.6 / 最終更新: 2026-12-19</p>
 </header>
 
 <nav class="toc">
@@ -304,7 +304,7 @@
             <tr><td><code>ffmpeg</code></td><td>実行ファイルのパス・コーデック・出力寸法/FPS・品質プロファイル・進捗タイムアウト</td></tr>
             <tr><td><code>vertical</code></td><td>縦動画のキャンバス・字幕配置・切り抜きの既定</td></tr>
             <tr><td><code>logging</code></td><td>ログの出力先とレベル</td></tr>
-            <tr><td><code>archive</code></td><td>取得・認証・採点 (方式 A の重み)・マーカー・区間追加・見積り・クリップ処理・結合・イントロカード</td></tr>
+            <tr><td><code>archive</code></td><td>取得・<strong>取得データの置き場</strong> (<code>download.work_dir</code>)・認証・採点 (方式 A の重み)・マーカー・区間追加・見積り・クリップ処理・結合・イントロカード</td></tr>
             <tr><td><code>export</code></td><td>Resolve 出力 (形式・字幕モード・座標系)</td></tr>
             <tr><td><code>api</code></td><td>Stretheus API のベース URL とタイムアウト</td></tr>
             <tr><td><code>watermark</code></td><td>透かしの大きさ・不透明度・位置</td></tr>
@@ -326,6 +326,8 @@
             <tr><td><code>silence_cut.enabled</code></td><td>true</td><td>false で無音カットと閾値確認をスキップ</td></tr>
             <tr><td><code>subtitle.enabled</code></td><td>true</td><td>false でテロップ工程をスキップ</td></tr>
             <tr><td><code>subtitle.engine</code></td><td>whisper</td><td>none / 未導入で認識をスキップ (全体は継続)</td></tr>
+            <tr><td><code>archive.download.work_dir</code></td><td>archive_work</td><td>取得データの置き場。相対は <code>%LOCALAPPDATA%\Stretheus</code> 基準。設定画面「アーカイブ」タブから変更でき、変更時は中身を移すかを尋ねる</td></tr>
+            <tr><td><code>archive.download.work_dir_previous</code></td><td>(空)</td><td>中身を移さずに置き場だけ変えたときの直前の置き場。トークンの引き継ぎと次回起動の回収確認に使う</td></tr>
             <tr><td><code>archive.combine.enabled</code></td><td>true</td><td>クリップを 1 本へ結合</td></tr>
             <tr><td><code>blur.ui_enabled</code></td><td>false</td><td>編集画面からぼかしを指定できるか</td></tr>
             <tr><td><code>export.resolve.enabled</code></td><td>true</td><td>Resolve 出力ボタンを出すか</td></tr>

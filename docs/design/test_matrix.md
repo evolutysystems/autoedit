@@ -36,7 +36,7 @@ python -m unittest discover -s tests
 | §3.1 経路 A (Timeline モード) 全体 | `test_watermark_integration` (run_pipeline 通し) / `test_clip_tab_selection` / `test_pipeline_disk_guard` / `test_quality_resolve3` | ◯ |
 | §3.2 経路 A' 従来フロー (physical) | `test_combine_stream_copy` (concat) / `test_settings_migration` (mode 既定) | △ 通しの検証が無い |
 | §3.3 経路 C 再開 (`run_from_project`) | `test_media_recovery` / `test_archive_project_resume` / `test_timeline_project_io` / `test_autosave_default` | **△ ランナーの通しが無い** (§2-①) |
-| §3.4 経路 B アーカイブ切り抜き | `test_audio_scan` / `test_quality_resolve1` / `test_archive_prepare` / `test_archive_timeline` / `test_archive_section_add` / `test_combine_stream_copy` / `test_vod_range` / `test_vod_reuse` / `test_vod_retention` / `test_legacy_cache` / `test_twitch_quality` / `test_archive_markers` / `test_intro_source_refetch` / `test_archive_intro_source` | ◯ |
+| §3.4 経路 B アーカイブ切り抜き | `test_audio_scan` / `test_quality_resolve1` / `test_archive_prepare` / `test_archive_timeline` / `test_archive_section_add` / `test_combine_stream_copy` / `test_vod_range` / `test_vod_reuse` / `test_vod_retention` / `test_legacy_cache` / `test_twitch_quality` / `test_archive_markers` / `test_intro_source_refetch` / `test_archive_intro_source` / `test_archive_work_dir` / `test_archive_work_dir_rewrite` / `test_archive_work_dir_ui` | ◯ |
 | §3.5 縦動画 | `test_vertical_builder` / `test_vertical_archive` / `test_vertical_render` / `test_vertical_dialog` / `test_vertical_subtitle_layout` / `test_vertical_subtitle_tracks` / `test_vertical_media_copy` / `test_crop_layout` / `test_crop_all_media` | ◯ |
 | §3.6 Resolve 出力 | `test_fcpxml_builder` / `test_resolve_export` / `test_watermark_resolve_export` / `test_subtitle_align` | ◯ |
 | §3.7 進捗 (`run_ffmpeg_progress`) | `test_quality_resolve3` / `test_renderer_timing` | △ 進捗タイムアウトの検証が無い (§2-⑤) |
@@ -163,6 +163,23 @@ py -3.14 -m unittest tests.test_points_ui  → FAILED (errors=1) ガードなし
 | 8 | C5: 切り抜き編集画面で出る。複数選択 → 縦動画プロジェクト作成 → クリップ用の「続きから」に出る |
 | 9 | 表示言語を English にして一通り (未訳は原文で出る / 落ちない) |
 | 10 | `tutorial.enabled=false` で何も出ない。`tutorial.chapters.archive=false` で C2 だけ出ない |
+
+---
+
+## 3.1 手動で確かめること (取得データの置き場 / ver17)
+
+10〜25 GB の移動・ゴミ箱・実ドライブをまたぐ動きは自動テストで差し替えているため、
+実機でのふるまいはここで確かめる (`docs/request/ver17/resolve.md` §10.2)。
+
+| # | 確かめること |
+|---|---|
+| 1 | 既定のまま更新した利用者の置き場が動かないこと (`setting.json` の `work_dir` が `archive_work` のまま) |
+| 2 | D: のフォルダを指定 → 「移す」→ VOD・プロジェクト・`.media/` が移り、**Twitch のログインが外れない**こと |
+| 3 | 移動後に「編集の続き」から同じプロジェクトを開けること (素材が見つかること) |
+| 4 | 「移さない」→ 次回起動で旧フォルダの回収を尋ねられること。「いいえ」なら二度と尋ねないこと |
+| 5 | 移動中に「中止」→ 元が無傷で残り、設定も元のままであること (保存されない) |
+| 6 | C: が足りない状態で VOD 取得 → 文言が「アーカイブ」タブの「取得データの置き場」を案内すること |
+| 7 | ネットワークドライブ・存在しないドライブを指定しても固まらないこと (打鍵のたびに測らない) |
 
 ---
 

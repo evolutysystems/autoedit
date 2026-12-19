@@ -1343,7 +1343,11 @@ class MainWindow(QWidget):
             self._settings_window.raise_()
             self._settings_window.activateWindow()
             return
-        self._settings_window = SettingsWindow()
+        # 取得データの置き場は実行中に変えさせない (ver17 resolve §4.6)。
+        # 設定画面は実行中かどうかを自分では知らないため、ここから教える。
+        # 設定ボタン自体は実行中は無効だが、開いたままにして実行を始めることはできる。
+        self._settings_window = SettingsWindow(
+            is_busy=lambda: bool(self._running_tabs))
         # アカウントタブでログイン / ログアウトされた可能性があるため、
         # 閉じたら残高インジケータを作り直す (ver5 resolve §5.6)。
         #
@@ -1652,6 +1656,7 @@ def _offer_legacy_cleanup(settings, parent=None):
     if not items:
         # 無ければ黙って覚えるだけ (以後この確認は走らない)
         download["legacy_cache_checked"] = True
+        download["work_dir_previous"] = ""
         _save_settings_quietly(settings)
         return
 
@@ -1668,6 +1673,9 @@ def _offer_legacy_cleanup(settings, parent=None):
         QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
     # 「いいえ」でも覚える。毎回の起動で尋ねられる方が煩わしい。
     download["legacy_cache_checked"] = True
+    # 直前の置き場も忘れる (ver17 resolve §4.5)。
+    # 「いいえ」= 残すと決めた、「はい」= 回収した。どちらでも二度と尋ねない。
+    download["work_dir_previous"] = ""
     if answer == QMessageBox.Yes:
         freed = legacy_cache.reclaim(items)
         QMessageBox.information(

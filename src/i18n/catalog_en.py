@@ -905,7 +905,7 @@ CATALOG = {
     '種別': 'Type',
     '種別: {kind}': 'Type: {kind}',
     '種別が違います': 'Different project type',
-    '空き容量が足りません。\n  場所 : {path}\n  空き : {free}\n  必要 : {required}\n不要なファイルを削除するか、設定画面で作業フォルダを別のドライブへ変更してください。': 'Not enough free disk space.\n  Location : {path}\n  Free     : {free}\n  Required : {required}\nDelete unneeded files, or point the work folder at another drive in Settings.',
+    '空き容量が足りません。\n  場所 : {path}\n  空き : {free}\n  必要 : {required}\n不要なファイルを削除するか、{guide}を別のドライブへ変更してください。': 'Not enough free disk space.\n  Location : {path}\n  Free     : {free}\n  Required : {required}\nDelete unneeded files, or point {guide} at another drive.',
     '空き容量を確認できません: {path}': 'Cannot check the free space of: {path}',
     '空の場合は Windows の一時フォルダを使います': 'Leave empty to use the Windows temporary folder',
     '空欄=テーマ演出なし': 'Blank = no theme effect',
@@ -1175,7 +1175,7 @@ CATALOG = {
     '(空欄 = Windows の一時フォルダ)': '(empty = the Windows temporary folder)',
     '一時保存先の空き: {free} (必要 {required} GB)': 'Free space on the temporary folder: {free} (needs {required} GB)',
     '作れない場所が指定されています: {names}': 'These cannot be created where they point: {names}',
-    '取得した配信 (VOD) は上のどれとも別で、%LOCALAPPDATA%\\Stretheus\\archive_work に置かれます。\n1 本 10〜25 GB になるため、不要になったら「アーカイブ切り抜き用」タブの「取得データを削除」から回収してください。': 'A downloaded stream (VOD) goes to none of the folders above, but to %LOCALAPPDATA%\\Stretheus\\archive_work.\nEach one takes 10 to 25 GB, so reclaim the space from "Delete downloaded data" on the "Archive clips" tab once you no longer need it.',
+    '取得した配信 (VOD) は上のどれとも別の場所に置かれます (置き場は設定画面「アーカイブ」タブの「取得データの置き場」で変えられます)。\n1 本 10〜25 GB になるため、不要になったら「アーカイブ切り抜き用」タブの「取得データを削除」から回収してください。': 'A downloaded stream (VOD) goes to none of the folders above (you can change where from "Downloaded data folder" on the "Archive" tab of the settings).\nEach one takes 10 to 25 GB, so reclaim the space from "Delete downloaded data" on the "Archive clips" tab once you no longer need it.',
     # W4 2 つの使い方
     '2 つの使い方': 'Two ways to use it',
     'メイン画面のタブが、そのまま 2 つの使い方に対応しています。': 'The two tabs of the main window are the two ways to use the app.',
@@ -1283,4 +1283,35 @@ CATALOG = {
     # 設定画面の一般タブ (プロジェクト保存先 / D1)
     '空の場合は出力ディレクトリ (それも空なら入力動画と同じ場所) に保存します': 'When empty, projects are saved to the output directory (or beside the input video when that is empty too)',
     '編集の途中を保存する場所です。ここに入れたものが「続きから」の一覧に出ます': 'Where an edit in progress is saved. What you put here shows up in the "Resume" list',
+
+    # 取得データの置き場 (ver17 resolve §8)
+    '取得データの置き場': 'Downloaded data folder',
+    '取得データ': 'Downloaded data',
+    '置き場': 'Folder',
+    '作業フォルダ': 'Work folder',
+    '取得した配信 (VOD)・チャット・Twitch のログイン情報を置く場所です。\n1 本 10〜25 GB になるため、空きの大きいドライブを指定できます。': 'Where downloaded streams (VODs), chat and the Twitch sign-in are kept.\nEach stream takes 10 to 25 GB, so you can point this at a drive with room.',
+    '(空欄 = {path})': '(empty = {path})',
+    '{path} （空き {free} / 取得物 {used}）': '{path} (free {free} / downloaded {used})',
+    '絶対パスで指定してください。': 'Give a full path (starting from the drive).',
+    'その場所にはフォルダを作れません: {path}': 'A folder cannot be created there: {path}',
+    '入れ子になった場所は指定できません。': 'One of the folders cannot sit inside the other.',
+    'パスが長すぎます。移動したあとの後始末ができないため、短い場所を指定してください: {path}': 'That path is too long to clean up after the move. Pick a shorter one: {path}',
+    '移動先の空き容量が足りません。\n  場所 : {path}\n  空き : {free}\n  必要 : {required}': 'Not enough free space where you are moving to.\n  Location : {path}\n  Free     : {free}\n  Required : {required}',
+    'コピーの大きさが元と違います': 'The copy is not the same size as the original',
+    '処理の実行中は取得データの置き場を変えられません。\n終わってからもう一度お試しください。': 'The downloaded data folder cannot be changed while something is running.\nTry again once it has finished.',
+    '取得データの置き場を変えます。\n今ある {size} のデータを新しい場所へ移しますか?': 'You are changing the downloaded data folder.\nMove the {size} that is there now to the new place?',
+    '今の場所 : {old}\n新しい場所 : {new}': 'Now  : {old}\nNew  : {new}',
+    '移す': 'Move',
+    '移さない': 'Leave it',
+    'やめる': 'Cancel',
+    '取得データを移しています…': 'Moving the downloaded data…',
+    '取得データを移しています…\n{name}': 'Moving the downloaded data…\n{name}',
+    '移動を取り消したため、元の場所に残しました。': 'The move was cancelled, so everything was left where it was.',
+    '取得データを移しました ({count} 件 / {size})': 'Moved the downloaded data ({count} files / {size})',
+    '移せなかったものが {count} 件あります (元の場所に残っています)。': '{count} files could not be moved, and are still in the old place.',
+    '元のフォルダが残っています: {path}': 'The old folder is still there: {path}',
+    '取得データは移しましたが、設定を保存できませんでした。\nもう一度「保存」を押してください。': 'The downloaded data was moved, but the settings could not be saved.\nPress "Save" once more.',
+
+    # 容量不足のときに直すべき欄 (ver17 resolve §5)
+    '設定画面「{tab}」タブの「{field}」': '"{field}" on the "{tab}" tab of the settings',
 }

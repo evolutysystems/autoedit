@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QEventLoop, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import (
     QDesktopServices,
     QDoubleValidator,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
     QSpinBox,
     QTabWidget,
@@ -39,7 +40,10 @@ from PySide6.QtWidgets import (
 # ための小部品 (resolve6 §5.4)。theme と同じ経路で読み込む。
 # output_profile は出力キャンバスの解決と、その実行時キーの定義を持つ唯一の場所
 # (ver11 resolve2 R2)。保存の出口でそれを剥がすため読み込む。PySide6 には依存しない。
+# work_dir_move は取得データの置き場の検証・移動を持つ唯一の場所 (ver17 resolve §12 S2)。
+# Qt には依存しないため、ここから読んでも循環しない。
 try:
+    from src.archive import work_dir_move
     from src.gui import color_field, theme
     from src.i18n import tr
     from src.modules import output_profile
@@ -47,6 +51,7 @@ try:
 except ImportError:
     sys.path.insert(
         0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+    from src.archive import work_dir_move
     from src.gui import color_field, theme
     from src.i18n import tr
     from src.modules import output_profile
@@ -1268,7 +1273,14 @@ DEFAULT_SETTINGS = {
             # 希望画質が無いとき、利用できる最高画質へ自動で落とす (error 20260810)
             "vod_quality_fallback": True,
             "chat_source": "twitch-dl",  # コメントは twitch-dl chat json に一本化
-            "work_dir": "archive_work",  # 取得物の作業ディレクトリ (settings 相対 or 絶対)
+            # 取得データの置き場 (ver17 resolve §2.1)。
+            # 相対なら %LOCALAPPDATA%\Stretheus 基準、絶対ならそのまま
+            # (config.resolve_work_dir)。設定画面「アーカイブ」タブから変更できる。
+            "work_dir": "archive_work",
+            # 直前の置き場 (絶対パス / ver17 resolve §2.2)。
+            # 中身を移さずに置き場だけ変えたときに、旧フォルダを見失わないために覚える。
+            # 回収できた / 利用者が「残す」と決めたら空に戻す。
+            "work_dir_previous": "",
             # 取得物 (vod_*.mp4 / chat_*.json) の保持日数 (0 = 無期限 / 既定)。
             # 取得物は 1 本で 10〜25 GB になり、従来は一度も消えなかったため
             # システムドライブを数十 GB 占有していた (docs/error/fromUser/resolve.md §3-3)。
@@ -2264,6 +2276,40 @@ def register_fonts_in_dir(fonts_dir):
             QFontDatabase.addApplicationFont(os.path.join(fonts_dir, name))
 
 
+# 取得データの置き場を移すワーカー (ver17 resolve §4.3)
+#
+# 10〜25 GB のコピーになるため、画面のスレッドでは走らせない。
+# 実処理は Qt 非依存の work_dir_move が持ち、ここは進捗と中止の橋渡しだけを行う。
+# 進捗は**百分率**で送る (バイト数は 2GB を超えると Signal(int) に収まらない)。
+class _WorkDirMoveWorker(QThread):
+    progress = Signal(int, str)         # 進捗 (0〜100) / 処理中のファイル名
+    done = Signal(dict)                 # move_contents の結果
+
+    def __init__(self, old_dir, new_dir, plan, parent=None):
+        super().__init__(parent)
+        self._old_dir = old_dir
+        self._new_dir = new_dir
+        self._plan = plan
+        self._cancelled = False
+
+    # 中止を頼む (フラグを立てるだけ。巻き戻しはワーカー側が行う)
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        result = work_dir_move.move_contents(
+            self._old_dir, self._new_dir,
+            progress=self._emit_progress,
+            is_cancelled=lambda: self._cancelled,
+            plan=self._plan)
+        self.done.emit(result)
+
+    # 済みバイト数を百分率へ直して送る (全体が 0 のときは 100% 扱い)
+    def _emit_progress(self, done_bytes, total_bytes, name):
+        percent = 100 if total_bytes <= 0 else int(done_bytes * 100 / total_bytes)
+        self.progress.emit(percent, name)
+
+
 # 設定画面ウィンドウクラス
 class SettingsWindow(QWidget):
 
@@ -2276,8 +2322,18 @@ class SettingsWindow(QWidget):
     closed = Signal()
 
     # 初期化処理
-    def __init__(self):
+    # is_busy: 「いま処理が走っているか」を返す呼び出し可能オブジェクト (任意)。
+    #   取得・採点の最中に取得データの置き場を変えると、書いている途中のファイルが
+    #   行方不明になる。設定画面は実行中かどうかを自分では知らないため、
+    #   呼び出し側 (MainWindow) から受け取る (ver17 resolve §4.6 / Q1)。
+    #   渡されないときは「走っていない」とみなす (単独起動・テスト用)。
+    def __init__(self, is_busy=None):
         super().__init__()
+        self._is_busy = is_busy
+        # 保存時に書き込む archive.download の控え (ver17 resolve §4)。
+        # None = 読み込んだ値のまま運ぶ。置き場を変えたときだけ値が入る。
+        self._pending_work_dir_previous = None
+        self._pending_legacy_cache_checked = None
         self.setWindowTitle(tr(WINDOW_TITLE))
         self.resize(WINDOW_WIDTH, WINDOW_HEIGHT)
         # ガラスモーフィズムの背景を敷く (resolve3 §3-2)。QSS はアプリ全体へ
@@ -2358,6 +2414,9 @@ class SettingsWindow(QWidget):
         self.vertical_margin_l_edit = None
         self.vertical_margin_r_edit = None
         self.vertical_margin_v_edit = None
+        # アーカイブ切り抜き: 取得データの置き場 (ver17 resolve §3.1)
+        self.archive_work_dir_edit = None
+        self.archive_work_dir_note = None
         # アーカイブ切り抜き: テーマ・イントロカード ウィジェット参照 (resolve19 §5)
         self.intro_enabled_check = None
         self.intro_buffer_sec_edit = None
@@ -2394,6 +2453,10 @@ class SettingsWindow(QWidget):
         self._add_setting_tabs()
         # 先頭 (「一般」) タブ選択時のみペイン左上を四角にする (resolve4 S1)
         theme.bind_tab_pane_corner(self.tabs)
+        # タブを開いた機会に重い実測を行う (ver17 resolve §3.1)。
+        # タブを作り直す retranslate のあとで二重に繋がないよう、ここで 1 度だけ繋ぐ
+        # (self.tabs 自体は作り直さないため、この接続は貼り替えなくてよい)。
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         root_layout.addWidget(self.tabs)
 
         # 保存ボタン (全タブ共通・タブ外に配置)
@@ -2427,6 +2490,10 @@ class SettingsWindow(QWidget):
             "settings.general.output_dir": self.output_dir_edit,
             "settings.general.work_dir": self.work_dir_edit,
             "settings.general.project_dir": self.project_dir_edit,
+            # アーカイブタブ: 取得データの置き場 (ver17 resolve §3.2)。
+            # 章に段は増やしていないが、指し示す先としては登録しておく
+            # (「どこを直せばよいか」の案内から参照できるようにするため)。
+            "settings.archive.work_dir": self.archive_work_dir_edit,
             # 字幕タブ: 一括の文字色 (役割ごとに 3 欄) とフォント追加。
             # 3 欄は横 1 行の QHBoxLayout に入っており、レイアウトには矩形が無い。
             # そのため欄ごとに登録し、穴は 3 つをまとめた範囲で空ける。
@@ -2437,12 +2504,27 @@ class SettingsWindow(QWidget):
             "settings.subtitle.font_add": self.font_add_button,
         })
 
+    # タブが切り替わった (ver17 resolve §3.1)
+    #
+    # アーカイブタブを開いた機会に、取得データの量 (os.listdir を伴う実測) を測り直す。
+    # 言語切替のタブ作り直しの途中でも飛んでくるため、ウィジェットが揃っているか必ず見る。
+    def _on_tab_changed(self, index):
+        page = getattr(self, "_archive_page", None)
+        if page is None or self.tabs.widget(index) is not page:
+            return
+        if getattr(self, "archive_work_dir_note", None) is None:
+            return
+        self._update_archive_work_dir_note(measure=True)
+
     # タブを並べる (構築と言語切替の双方から使う / ver8 resolve §5)
     def _add_setting_tabs(self):
         self.tabs.addTab(self._build_general_tab(), tr("一般"))
         self.tabs.addTab(self._build_subtitle_tab(), tr("字幕"))
         self.tabs.addTab(self._build_vertical_tab(), tr("縦動画"))
-        self.tabs.addTab(self._build_archive_tab(), tr("アーカイブ"))
+        # アーカイブタブを開いたときに取得物の量を測り直す (ver17 resolve §3.1)。
+        # 打鍵のたびには測らないため、開いた瞬間だけ実測する機会を作る。
+        self._archive_page = self._build_archive_tab()
+        self.tabs.addTab(self._archive_page, tr("アーカイブ"))
         # ぼかしタブは blur.ui_enabled のときだけ**並べる** (Timeline 編集画面の
         # 「ぼかし...」ボタンと同じ元栓)。false のとき利用者から触れる口を無くす。
         #
@@ -3148,10 +3230,45 @@ class SettingsWindow(QWidget):
         archive_enable_layout.addStretch(1)
         layout.addLayout(archive_enable_layout)
 
-        # 見出し (取得データ) — 元動画を残すかどうか (ver9 resolve5 §6.5)
+        # 見出し (取得データ)
+        layout.addWidget(self._make_title("取得データ"))
+
+        # 取得データの置き場 (ver17 resolve §3.1)。
+        #
+        # 一般タブの「作業フォルダ」(general.work_directory) とは**別物**で、
+        # VOD・チャット・Twitch のログイン情報はこちらへ置かれる。
+        # 従来は setting.json を手で書くしか変更手段が無く、空きの大きいドライブを
+        # 作業フォルダに指定しても VOD 取得は C: を見て止まっていた (request17)。
+        work_dir_note = QLabel(tr(
+            "取得した配信 (VOD)・チャット・Twitch のログイン情報を置く場所です。\n"
+            "1 本 10〜25 GB になるため、空きの大きいドライブを指定できます。"
+        ))
+        theme.mark_note(work_dir_note)
+        layout.addWidget(work_dir_note)
+
+        self.archive_work_dir_edit = QLineEdit()
+        self.archive_work_dir_edit.setPlaceholderText(
+            tr("(空欄 = {path})", path=work_dir_move.default_work_dir()))
+        # 打鍵のたびに取得物を数えると、ネットワークドライブで画面が固まる。
+        # 容量だけを出し直し、取得物の実測はタブを開いたときと参照ボタンのときに行う。
+        # textChanged は文字列を渡すため、measure へ流れ込まないよう受け止める
+        self.archive_work_dir_edit.textChanged.connect(
+            lambda _text: self._update_archive_work_dir_note())
+        work_dir_row = QHBoxLayout()
+        work_dir_row.setContentsMargins(0, 0, 0, 0)
+        work_dir_row.addWidget(self._make_column_label("置き場"))
+        work_dir_row.addLayout(self._make_dir_picker(
+            self.archive_work_dir_edit,
+            on_picked=lambda: self._update_archive_work_dir_note(measure=True)))
+        layout.addLayout(work_dir_row)
+
+        # いま有効な置き場・空き容量・そこに在る取得物の量 (§3.1)
+        self.archive_work_dir_note = self._make_note_label("")
+        layout.addWidget(self.archive_work_dir_note)
+
+        # 元動画を残すかどうか (ver9 resolve5 §6.5)
         # 既定は「残さない」。1 本 10〜25GB を抱えずに済み、後から区間を足すときは
         # 必要なぶんだけ取り直せるため、通常は外したままでよい。
-        layout.addWidget(self._make_title("取得データ"))
         keep_vod_note = QLabel(tr(
             "外すと、編集に必要な素材がプロジェクトへ揃った時点で元動画をゴミ箱へ送ります\n"
             "（1 本 10〜25GB の節約）。セクション追加は、必要な区間だけを取得し直して使えます。"
@@ -3325,6 +3442,39 @@ class SettingsWindow(QWidget):
         self.work_dir_note.setText(
             tr("{path} （空き {free}）", path=target, free=disk.human(free)))
 
+    # 取得データの置き場の注記を書き直す (ver17 resolve §3.1)
+    #
+    # 「どこに何 GB 置かれるのか」を欄のすぐ下に出す。発端の報告 (500GB のドライブを
+    # 指定しているのに C: の空き不足で止まる) は、見ている場所が分からないことが
+    # そのまま原因だった。
+    #
+    # measure=True のときだけ取得物の量を実測する (os.listdir を伴うため、
+    # 打鍵のたびに測るとネットワークドライブで画面が固まる)。
+    def _update_archive_work_dir_note(self, measure=False):
+        note = getattr(self, "archive_work_dir_note", None)
+        if note is None:
+            return
+        text = self.archive_work_dir_edit.text().strip()
+        error = work_dir_move.validate_input(text)
+        if error:
+            note.setText(error)
+            return
+        target = work_dir_move.resolve_input(text)
+        free = disk.free_bytes(target)
+        if free is None:
+            note.setText(tr("空き容量を確認できません: {path}", path=target))
+            return
+        if not measure:
+            note.setText(tr("{path} （空き {free}）",
+                            path=target, free=disk.human(free)))
+            return
+        from ..archive.config import source_usage_in    # noqa: PLC0415 (必要なときだけ)
+
+        used = source_usage_in(target)["bytes"]
+        note.setText(tr("{path} （空き {free} / 取得物 {used}）",
+                        path=target, free=disk.human(free),
+                        used=disk.human(used)))
+
     # 補足説明の小さいラベルを生成する (resolve3 §5.3 と同じ作り)
     # 文字サイズは QSS ではなくフォントで指定する (インライン指定を増やさない)。
     def _make_note_label(self, text):
@@ -3395,10 +3545,13 @@ class SettingsWindow(QWidget):
         note.setText(tr(text))
 
     # ディレクトリ選択用の入力欄+ボタンを生成する
-    def _make_dir_picker(self, line_edit):
+    # on_picked を渡すと、フォルダを**選んだあと**に呼ぶ (ver17 resolve §3.1)。
+    # 打鍵のたびには重くて測れないもの (取得物の実測) をここで測り直すために使う。
+    def _make_dir_picker(self, line_edit, on_picked=None):
         line_edit.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
         button = QPushButton(tr("参照…"))
-        button.clicked.connect(lambda: self._choose_directory(line_edit))
+        button.clicked.connect(
+            lambda: self._choose_directory(line_edit, on_picked=on_picked))
         layout = QHBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(line_edit)
@@ -3492,12 +3645,17 @@ class SettingsWindow(QWidget):
         color_field.apply_swatch(button, line_edit.text(), with_alpha, fallback)
 
     # ディレクトリ選択ダイアログを開く
-    def _choose_directory(self, line_edit):
+    # on_picked は選んだあとに 1 度だけ呼ぶ (重い実測の呼び出し口 / ver17 §3.1)。
+    def _choose_directory(self, line_edit, on_picked=None):
         start_dir = line_edit.text() or SETTINGS_DIR
         path = QFileDialog.getExistingDirectory(
             self, tr("ディレクトリを選択"), start_dir)
         if path:
-            line_edit.setText(path)
+            # QFileDialog は Windows でも "/" 区切りで返すため、ここでそろえる
+            # (置き場の比較は normcase で行うが、欄に出す値も見た目をそろえる)。
+            line_edit.setText(os.path.normpath(path))
+            if on_picked is not None:
+                on_picked()
 
     # ファイル選択ダイアログを開く
     def _choose_file(self, line_edit):
@@ -3653,6 +3811,13 @@ class SettingsWindow(QWidget):
         # アーカイブ切り抜き: 本体の有効/無効 (メイン画面タブの表示可否)。
         # 既定は archive_tab の判定 (.get("enabled", False)) に合わせ、キー欠落時は無効表示にする。
         self.archive_enabled_check.setChecked(bool(archive.get("enabled", False)))
+
+        # 取得データの置き場 (ver17 resolve §3.3)。
+        # 相対値 ("archive_work") のままでは利用者にどこを指すのか分からないため、
+        # **解決後の絶対パス**を欄に出す。保存時に既定と同じなら相対へ畳み直す (§2.3)。
+        self.archive_work_dir_edit.setText(
+            work_dir_move.current_work_dir(self._loaded_settings))
+        self._update_archive_work_dir_note()
 
         # 元動画を残すか (ver9 resolve5 §6.5)。既定は「残さない」
         self.archive_keep_vod_check.setChecked(
@@ -3909,6 +4074,16 @@ class SettingsWindow(QWidget):
         # (保持日数・キャッシュ等) は base の値をそのまま引き継ぐ。
         download = dict(settings["archive"].get("download", {}))
         download["keep_vod"] = self.archive_keep_vod_check.isChecked()
+        # 取得データの置き場 (ver17 resolve §2.3 / §3.3)。
+        # 欄の値 → 保存値の正規化 (空・既定と同じ → 相対 "archive_work" へ畳む) は
+        # work_dir_move が唯一の持ち主。ここでは呼ぶだけにする。
+        download["work_dir"] = work_dir_move.normalize_for_save(
+            self.archive_work_dir_edit.text())
+        # 置き場を変えたときだけ控えが入る (§4.5)。None = 読み込んだ値のまま運ぶ。
+        if self._pending_work_dir_previous is not None:
+            download["work_dir_previous"] = self._pending_work_dir_previous
+        if self._pending_legacy_cache_checked is not None:
+            download["legacy_cache_checked"] = self._pending_legacy_cache_checked
         settings["archive"]["download"] = download
         settings["archive"]["intro_card"] = {
             "enabled": self.intro_enabled_check.isChecked(),
@@ -4013,8 +4188,171 @@ class SettingsWindow(QWidget):
         self._loaded_quality_profile = selected
 
     # 保存ボタン押下処理
+    #
+    # 取得データの置き場を変えたときは、**設定を書く前に**中身をどうするかを尋ねる
+    # (ver17 resolve §4.1)。途中で落ちても設定とデータがずれないようにするため、
+    # 順番は「尋ねる → 移す → 設定を保存する」で固定する。
     def _on_save(self):
-        self._save_current(show_message=True)
+        moved = self._apply_archive_work_dir_change()
+        if moved is None:
+            return                      # 検証で弾いた / 利用者がやめた = 保存しない
+        saved = self._save_current(show_message=True)
+        if moved and not saved:
+            # 移したのに設定を書けなかった = 画面の案内と実体が食い違う。黙らない。
+            QMessageBox.warning(
+                self, tr("取得データの置き場"),
+                tr("取得データは移しましたが、設定を保存できませんでした。\n"
+                   "もう一度「保存」を押してください。"))
+        self._pending_work_dir_previous = None
+        self._pending_legacy_cache_checked = None
+
+    # 取得データの置き場の変更を適用する (ver17 resolve §4.1)。
+    #
+    # 戻り値: True  = 中身を移した / False = 変更なし・移さずに切り替える
+    #         None  = 保存そのものを中止する (検証で弾いた / 利用者が「やめる」)
+    def _apply_archive_work_dir_change(self):
+        edit = getattr(self, "archive_work_dir_edit", None)
+        if edit is None:
+            return False
+        text = edit.text().strip()
+        error = work_dir_move.validate_input(text)
+        if error:
+            QMessageBox.warning(self, tr("取得データの置き場"), error)
+            return None
+
+        base = getattr(self, "_loaded_settings", None) or load_settings()
+        old_dir = work_dir_move.current_work_dir(base)
+        new_dir = work_dir_move.resolve_input(text)
+        if work_dir_move.same_path(old_dir, new_dir):
+            return False                # 変更なし (従来どおり保存するだけ)
+
+        # 実行中は足元を変えない (§4.6)。書いている途中のファイルが行方不明になる。
+        if callable(self._is_busy) and self._is_busy():
+            QMessageBox.warning(
+                self, tr("取得データの置き場"),
+                tr("処理の実行中は取得データの置き場を変えられません。\n"
+                   "終わってからもう一度お試しください。"))
+            return None
+
+        plan = work_dir_move.plan_move(old_dir, new_dir)
+        error = work_dir_move.validate_change(old_dir, new_dir, plan["bytes"])
+        if error:
+            QMessageBox.warning(self, tr("取得データの置き場"), error)
+            return None
+
+        # 旧フォルダが空なら尋ねない (移すものが無い)。
+        # トークンだけは引き継ぐ (ログアウトさせない / §6)。
+        if not plan["files"] and not plan["cache"]:
+            os.makedirs(new_dir, exist_ok=True)
+            work_dir_move.copy_token(old_dir, new_dir)
+            self._pending_work_dir_previous = ""
+            _logger.info("取得データの置き場を変更しました (中身は空): %s → %s",
+                         old_dir, new_dir)
+            return False
+
+        answer = self._ask_work_dir_move(old_dir, new_dir, plan)
+        if answer == "cancel":
+            return None
+        if answer == "keep":
+            # 移さない: 旧フォルダを見失わないよう覚え、次回起動で回収を尋ねる (§4.5)
+            os.makedirs(new_dir, exist_ok=True)
+            work_dir_move.copy_token(old_dir, new_dir)
+            self._pending_work_dir_previous = old_dir
+            self._pending_legacy_cache_checked = False
+            _logger.info("取得データの置き場を変更しました (中身は移さない): %s → %s",
+                         old_dir, new_dir)
+            return False
+
+        result = self._move_archive_work_dir(old_dir, new_dir, plan)
+        if result is None or result.get("cancelled"):
+            QMessageBox.information(
+                self, tr("取得データの置き場"),
+                tr("移動を取り消したため、元の場所に残しました。"))
+            return None
+        # 履歴とプロジェクト内のパスを張り替える (移動の完了条件 / §4.4)。
+        # 失敗しても移動は成功とする (path_rel 併記のおかげで開ける)。
+        work_dir_move.rewrite_paths(base, old_dir, new_dir)
+        self._pending_work_dir_previous = ""
+        self._report_work_dir_move(result)
+        return True
+
+    # 「移しますか?」の 3 択を尋ねる (ver17 resolve §4.1 ④)。
+    # 戻り値: "move" / "keep" / "cancel"
+    #
+    # 既定は「移す」。置き場を変える動機は「取得データを空きのあるドライブへ置くこと」
+    # であり、移さないと新旧 2 箇所に散らばるためである。取り消しもできる (§4.3)。
+    def _ask_work_dir_move(self, old_dir, new_dir, plan):
+        total = plan["bytes"] + plan["cache_bytes"]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle(tr("取得データの置き場"))
+        box.setText(tr("取得データの置き場を変えます。\n"
+                       "今ある {size} のデータを新しい場所へ移しますか?",
+                       size=disk.human(total)))
+        box.setInformativeText(tr("今の場所 : {old}\n新しい場所 : {new}",
+                                  old=old_dir, new=new_dir))
+        move_button = box.addButton(tr("移す"), QMessageBox.YesRole)
+        keep_button = box.addButton(tr("移さない"), QMessageBox.NoRole)
+        box.addButton(tr("やめる"), QMessageBox.RejectRole)
+        box.setDefaultButton(move_button)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is move_button:
+            return "move"
+        if clicked is keep_button:
+            return "keep"
+        return "cancel"
+
+    # 進捗ダイアログを出しながら中身を移す (ver17 resolve §4.3)。
+    #
+    # 10〜25 GB のコピーになるため画面を固めない。実処理はワーカースレッドで走らせ、
+    # ここはローカルのイベントループで終わりを待つ (保存処理の流れを分断しないため)。
+    # 戻り値: move_contents の結果 (走らせられなければ None)
+    def _move_archive_work_dir(self, old_dir, new_dir, plan):
+        dialog = QProgressDialog(tr("取得データを移しています…"), tr("中止"),
+                                 0, 100, self)
+        dialog.setWindowTitle(tr("取得データの置き場"))
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setValue(0)
+
+        worker = _WorkDirMoveWorker(old_dir, new_dir, plan, parent=self)
+        outcome = {}
+        worker.progress.connect(
+            lambda percent, name: self._on_work_dir_move_progress(
+                dialog, percent, name))
+        worker.done.connect(outcome.update)
+        dialog.canceled.connect(worker.cancel)
+
+        loop = QEventLoop(self)
+        worker.finished.connect(loop.quit)
+        worker.start()
+        loop.exec()
+        dialog.close()
+        return outcome or None
+
+    # 進捗ダイアログの表示を更新する (キャンセル済みなら触らない)
+    def _on_work_dir_move_progress(self, dialog, percent, name):
+        if dialog.wasCanceled():
+            return
+        dialog.setValue(max(0, min(percent, 100)))
+        dialog.setLabelText(tr("取得データを移しています…\n{name}", name=name))
+
+    # 移動の結果を知らせる (ver17 resolve §4.3 / §8)
+    def _report_work_dir_move(self, result):
+        lines = [tr("取得データを移しました ({count} 件 / {size})",
+                    count=result.get("moved", 0),
+                    size=disk.human(result.get("bytes", 0)))]
+        if result.get("failed"):
+            lines.append(tr("移せなかったものが {count} 件あります "
+                            "(元の場所に残っています)。",
+                            count=len(result["failed"])))
+        if result.get("left_behind"):
+            lines.append(tr("元のフォルダが残っています: {path}",
+                            path=result["left_behind"]))
+        QMessageBox.information(self, tr("取得データの置き場"), "\n".join(lines))
 
     # 閉じたことを知らせる (ver9 resolve17 §4.5)。
     # 待ち合わせるワーカーは持たないため、通知だけ行う。

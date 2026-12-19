@@ -831,16 +831,28 @@ def rename_project(path, new_stem, settings=None, timeline_cfg=None):
     return new_path
 
 
+# JSON 内の素材パスを、フォルダごと移した先へ張り替える
+# (docs/request/ver17/resolve.md §4.4)。
+#
+# 改名 (_rewrite_media_paths) と同じ処理を、取得データの置き場を変えたときにも使う。
+# 置き場を変えると .media/ も一緒に動くため、張り替えないと「素材が見つかりません」の
+# 経路を通ることになる (path_rel 併記のおかげで開けはするが遅くなる)。
+# 戻り値: 張り替えたら True。
+def rewrite_media_root(project_path, old_dir, new_dir):
+    return _rewrite_media_paths(project_path, old_dir, new_dir)
+
+
 # JSON 内の素材パスを新しい素材フォルダへ張り替える (§5.14 ③)
 # 未知のキーを落とさないよう、生の辞書のまま読み書きする。
+# 戻り値: 張り替えて保存できたら True (呼び出し側が件数を数えるために使う)。
 def _rewrite_media_paths(project_path, old_dir, new_dir):
     try:
         data = _parse(_read(project_path))
     except (TimelineError, OSError):
         _logger.warning("改名後の素材パスを張り替えられませんでした: %s", project_path)
-        return
+        return False
     if not isinstance(data, dict):
-        return
+        return False
     old_prefix = os.path.normcase(os.path.abspath(old_dir))
     new_abs = os.path.abspath(new_dir)
     folder = os.path.dirname(os.path.abspath(project_path))
@@ -872,12 +884,14 @@ def _rewrite_media_paths(project_path, old_dir, new_dir):
             source["media_path"] = swapped
             changed = True
     if not changed:
-        return
+        return False
     try:
         with open(project_path, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
     except OSError:
         _logger.exception("改名後のプロジェクト保存に失敗しました: %s", project_path)
+        return False
+    return True
 
 
 # プロジェクトの削除 (本体・自動保存・複製素材 / §5.10)
@@ -987,6 +1001,7 @@ __all__ = [
     "related_paths",
     "remember_recent",
     "rename_project",
+    "rewrite_media_root",
     "save",
     "scan_projects",
     "to_json",

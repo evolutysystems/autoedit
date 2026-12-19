@@ -1,6 +1,6 @@
 # Stretheus (autoedit) 設計書
 
-最終更新日: 2026-12-09
+最終更新日: 2026-12-19
 対象バージョン: **v1.8.6** (`src/version.py` / `installer/AutoEdit.iss` と一致)
 対象: autoedit リポジトリ (配布名 **Stretheus**)
 
@@ -127,6 +127,7 @@ src/
 │   ├── vod_retention.py      取得 VOD の寿命管理
 │   ├── vod_rebase.py         Timeline 素材を元 VOD へ張り替え
 │   ├── legacy_cache.py       旧版が残したキャッシュの回収
+│   ├── work_dir_move.py      取得データの置き場の検証・移動・パス張り替え
 │   ├── features.py           採点用の特徴抽出 (音量 / 無音率)
 │   ├── comment_source.py     チャットの正規化・セル集計
 │   ├── marker_source.py      ストリームマーカー → 強制セクション
@@ -307,6 +308,24 @@ Timeline を作らず、工程ごとに動画ファイルを作り替える。
 * 取得した VOD は既定 (`archive.download.keep_vod = false`) でプロジェクトが
   自己完結した時点でゴミ箱へ送る (1 本 10〜25GB を抱えさせない)。
   後から区間を足すときは `vod_range` が**必要な区間だけ**取り直す。
+
+* 取得データの置き場 (`archive.download.work_dir`) は設定画面「アーカイブ」タブで
+  変えられる (ver17)。一般タブの「作業フォルダ」(`general.work_directory`) とは
+  **別物**で、VOD・断片キャッシュ・チャット・Twitch のトークンはこちらに置かれる。
+  置き場を変えるときの決まりは `archive/work_dir_move.py` が持つ。
+
+  | 場面 | ふるまい |
+  |---|---|
+  | 欄の値 | 解決後の絶対パスを出す。空・既定と同じなら相対 `archive_work` へ畳んで保存する |
+  | 中身がある | 「移す / 移さない / やめる」を尋ねる (無断で移さない・消さない) |
+  | 移す | 同一ドライブは `os.replace`、別ドライブはコピー → 照合 → 元をゴミ箱。**元を先に消さない**。中止すれば巻き戻す |
+  | 断片キャッシュ `cache/` | 移さずゴミ箱へ (取り直せる・48GB 級になりうる) |
+  | 移したあと | 履歴 (`recent` / `recent_archive`)・`library.extra_dirs`・プロジェクト JSON 内の素材パスを張り替える |
+  | 移さない | `work_dir_previous` に旧パスを覚え、`legacy_cache_checked` を false へ戻して次回起動で回収を尋ねる |
+  | 実行中 | 変更しない (書いている途中のファイルが行方不明になるため) |
+
+  Twitch のトークンだけは「移さない」を選んでも引き継ぐ
+  (`config._migrate_token` が `work_dir_previous` → `legacy_work_dir` の順に探す)。
 
 * 区間の取り直し (`vod_range`) は **MPEG-TS (`.ts`) と fMP4 (`.mp4`) の両方**を扱う
   (error 20261118)。twitch-dl のキャッシュに残る 2 つのプレイリストは役割が違う。
@@ -541,7 +560,7 @@ Timeline
 | `ffmpeg` | 実行ファイルのパス、コーデック、出力寸法/FPS、品質プロファイル、進捗タイムアウト | 全 FFmpeg 実行 |
 | `vertical` | 縦動画のキャンバス・字幕配置・切り抜き (crop) の既定 | 縦動画 |
 | `logging` | ログの出力先とレベル | 全体 |
-| `archive` | 取得 (twitch-dl)・認証・採点 (方式 A の重み)・マーカー・区間追加・見積り・クリップ処理・結合・イントロカード | 経路 B |
+| `archive` | 取得 (twitch-dl)・**取得データの置き場** (`download.work_dir`)・認証・採点 (方式 A の重み)・マーカー・区間追加・見積り・クリップ処理・結合・イントロカード | 経路 B |
 | `export` | DaVinci Resolve 出力 (形式・字幕モード・座標系) | Resolve 出力 |
 | `api` | Stretheus API のベース URL とタイムアウト | services |
 | `watermark` | 透かしの大きさ・不透明度・位置 | 出力 |
@@ -562,6 +581,8 @@ Timeline
 | `subtitle.enabled` | `true` | false でテロップ工程をスキップ |
 | `subtitle.review_enabled` | `true` | 従来フローで字幕一覧画面を出すか |
 | `subtitle.engine` | `whisper` | `none` または未導入で認識をスキップ (全体は継続) |
+| `archive.download.work_dir` | `archive_work` | **取得データの置き場**。相対なら `%LOCALAPPDATA%\Stretheus` 基準、絶対ならそのまま (`config.resolve_work_dir`)。設定画面「アーカイブ」タブから変更でき、変更時は中身を移すかを尋ねる (ver17) |
+| `archive.download.work_dir_previous` | `""` | 中身を移さずに置き場だけ変えたときの**直前の置き場** (絶対パス)。トークンの引き継ぎと、次回起動の回収確認に使う。回収した / 「残す」と決めたら空へ戻す |
 | `archive.clip_pipeline.*` | — | 切り抜きで無音カット / 字幕レビュー / 音量ダイアログを通すか |
 | `archive.combine.enabled` | `true` | クリップを 1 本へ結合するか |
 | `blur.enabled` / `blur.ui_enabled` | `true` / `false` | 機能そのものと、編集画面からの指定操作 |
@@ -659,7 +680,7 @@ AutoEditError
 | 区分 | 方針 |
 |---|---|
 | 入力不正 | 工程へ入る前に ffprobe で読めるかを確かめ、読めない理由を名指しして中断 |
-| 容量不足 | 作業先と出力先の両方を開始前に確認。足りなければ `DiskSpaceError` で即中断 (握り潰さない) |
+| 容量不足 | 作業先と出力先の両方を開始前に確認。足りなければ `DiskSpaceError` で即中断 (握り潰さない)。文言は**どの欄を直せばよいか**を名指しする (`disk.hint_for_label`: VOD 取得・区間取得 → アーカイブタブ「取得データの置き場」/ 作業フォルダ・出力先 → 一般タブの各欄 / ver17) |
 | FFmpeg 失敗 | 戻り値 != 0 を `FFmpegError` にし、コマンドと stderr 末尾をログへ |
 | OP/ED 未設定 | 例外にせずスキップして継続 |
 | 正規化・字幕・プロジェクト保存の失敗 | 記録して**続行**する (出力が作れなくなる失敗ではない) |

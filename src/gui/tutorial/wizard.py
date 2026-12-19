@@ -308,8 +308,8 @@ class TutorialWizard(QDialog):
         layout.addStretch(1)
         # archive_work は保存先のどれとも別物である (§0.3 / 利用者の疑問への答え)
         layout.addWidget(self._paragraph(tr(
-            "取得した配信 (VOD) は上のどれとも別で、"
-            "%LOCALAPPDATA%\\Stretheus\\archive_work に置かれます。\n"
+            "取得した配信 (VOD) は上のどれとも別の場所に置かれます "
+            "(置き場は設定画面「アーカイブ」タブの「取得データの置き場」で変えられます)。\n"
             "1 本 10〜25 GB になるため、不要になったら「アーカイブ切り抜き用」タブの"
             "「取得データを削除」から回収してください。"), note=True))
         return page

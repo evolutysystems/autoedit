@@ -599,6 +599,7 @@
             "vod_format": "source",
             "chat_source": "twitch-dl",
             "work_dir": "archive_work",
+            "work_dir_previous": "",
             "vod_quality_fallback": true,
             "keep_source_days": 0,
             "keep_cache_on_error": false,

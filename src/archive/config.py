@@ -133,6 +133,9 @@ def download_config(settings):
         "vod_quality_fallback": bool(dl.get("vod_quality_fallback", True)),
         "chat_source": str(dl.get("chat_source", "twitch-dl") or "twitch-dl"),
         "work_dir": str(dl.get("work_dir", "archive_work") or "archive_work"),
+        # 直前の置き場 (ver17 resolve §2.2)。中身を移さずに置き場だけ変えたとき、
+        # 旧フォルダを見失わないために覚える (トークンの引き継ぎと旧データの回収に使う)。
+        "work_dir_previous": str(dl.get("work_dir_previous", "") or ""),
         # 取得物の保持日数 / 失敗時の断片キャッシュの扱い
         # (docs/error/fromUser/resolve.md §6-3・§6-6)
         "keep_source_days": _coerce_int(dl.get("keep_source_days", 0), 0),
@@ -177,31 +180,42 @@ def work_base_dir():
 # インストールフォルダ配下のため、**アプリ名変更前の AutoEdit 配下**にもあり得る
 # (AppId 据え置きで上書き更新した利用者は …\Programs\AutoEdit\ のまま / §8-1)。
 # ここは常に「この実行中のアプリ自身の」場所として解決すれば足りる。
+#
+# ver17: 絶対指定でもこの場所を返す (resolve §6)。
+# 従来は「絶対指定 = 自分で決めている上級者」として "" を返していたが、
+# 設定画面から置き場を変えられるようになると**全員が絶対指定になる**ため、
+# その前提では旧版の置き土産を誰も回収できなくなる。
+# 返すのは常にこの実行中のアプリ自身の場所であり、設定値には依存しない。
 def legacy_work_dir(settings):
     work_dir = download_config(settings)["work_dir"]
-    if os.path.isabs(work_dir):
-        return ""           # 絶対指定の利用者は移行の対象外 (自分で決めている)
-    return os.path.join(_settings_dir(), work_dir)
+    name = work_dir if not os.path.isabs(work_dir) else "archive_work"
+    return os.path.join(_settings_dir(), name)
 
 
-# Twitch のログイン情報だけは新しい置き場へ引き継ぐ (§6-6-6)。
+# Twitch のログイン情報だけは新しい置き場へ引き継ぐ (§6-6-6 / ver17 resolve §6)。
 #
 # トークンは作業フォルダ配下に置いているため、置き場を変えると**ログアウトしてしまう**。
 # 取得物 (GB 級) は移さないが、これだけは小さく、移さないと利用者が困る。
+#
+# 探す順は ① 直前の置き場 (work_dir_previous) → ② 旧版の置き場 (legacy_work_dir)。
+# ①があるのは「設定画面で置き場を変えたが中身は移さなかった」場合で、
+# **置き場を変えてもログアウトしない**ことがここの目的である。
 def _migrate_token(new_work_dir, settings):
     new_token = os.path.join(new_work_dir, "twitch_token.json")
     if os.path.exists(new_token):
         return
-    old_dir = legacy_work_dir(settings)
-    old_token = os.path.join(old_dir, "twitch_token.json") if old_dir else ""
-    if not old_token or not os.path.isfile(old_token):
+    for old_dir in (download_config(settings)["work_dir_previous"],
+                    legacy_work_dir(settings)):
+        old_token = os.path.join(old_dir, "twitch_token.json") if old_dir else ""
+        if not old_token or not os.path.isfile(old_token):
+            continue
+        try:
+            shutil.copy2(old_token, new_token)
+        except OSError as e:
+            _logger.warning("Twitch のログイン情報を引き継げませんでした: %s", e)
+            return
+        _logger.info("Twitch のログイン情報を新しい作業フォルダへ引き継ぎました")
         return
-    try:
-        shutil.copy2(old_token, new_token)
-    except OSError as e:
-        _logger.warning("Twitch のログイン情報を引き継げませんでした: %s", e)
-        return
-    _logger.info("Twitch のログイン情報を新しい作業フォルダへ引き継ぎました")
 
 
 # Twitch トークンの保存先 (ローカル限定・機微情報。resolve17 §4.3.0/§7)。
@@ -215,9 +229,21 @@ def twitch_token_path(settings):
 # 戻り値: {"bytes": int, "files": int, "paths": [パス…]}
 # 画面へ「今いくら使っているか」を出すために使う。測れないものは数えない。
 def source_usage(settings):
-    work_dir = resolve_work_dir(settings)
+    return source_usage_in(resolve_work_dir(settings))
+
+
+# 指定フォルダに在る取得物の合計サイズと件数を返す (ver17 resolve §3.1)。
+#
+# source_usage は「いま有効な置き場」を見る (= 無ければ作る) が、設定画面では
+# **まだ有効になっていない置き場**も測りたい。副作用の無いこちらを使う。
+# フォルダが無い・読めないときは 0 件として返す (画面を止めない)。
+def source_usage_in(work_dir):
     total, paths = 0, []
-    for name in sorted(os.listdir(work_dir)):
+    try:
+        names = sorted(os.listdir(work_dir))
+    except OSError:
+        return {"bytes": 0, "files": 0, "paths": []}
+    for name in names:
         if not _SOURCE_NAME_RE.match(name):
             continue
         path = os.path.join(work_dir, name)
