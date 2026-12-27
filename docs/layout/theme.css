@@ -506,11 +506,11 @@ body {
 .form-grid > .col2 { grid-column: 2; }
 
 /* 「項目名 + 入力欄」を 1 行に 2 組ならべる 4 列グリッド (字幕タブ)。
+   左右の組はちょうど半分ずつ (項目名の列は 2 つとも同じ幅へ揃える)。
    .span-all は行いっぱい、.field-all は項目名の右から行末までを使う */
 .form-grid.two-col {
-    grid-template-columns:
-        minmax(var(--column-label-width), max-content) minmax(0, 1fr)
-        minmax(var(--column-label-width), max-content) minmax(0, 1fr);
+    /* 項目名の列は 2 つとも同じ幅 (いちばん長い文言ぶん)、入力欄の列は等分 */
+    grid-template-columns: repeat(2, minmax(var(--column-label-width), max-content) minmax(0, 1fr));
 }
 /* 入力欄の中身 (長いコンボの文字など) で列が広がらないようにする */
 .form-grid.two-col > :not(.label) { min-width: 0; }

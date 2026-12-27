@@ -1793,6 +1793,10 @@ INPUT_FIELD_MIN_WIDTH = 160
 # カラー欄の最小幅 (ver3 resolve4 §5.6-1)。役割別の 3 色を横 1 行へ並べるため、
 # INPUT_FIELD_MIN_WIDTH より狭くする。書式が違うと必要幅も違うためグループごとに持つ。
 COLOR_FIELD_MIN_WIDTH = 104          # HTML #RRGGBB (7 文字 / 実測 102px)
+# 余白 (左/右/下) の欄の最小幅。数値 3 桁が入ればよい。
+# INPUT_FIELD_MIN_WIDTH を使うと 3 つで 480px を超え、字幕タブの左の組だけが
+# 右の組の倍の幅になってしまう。
+MARGIN_FIELD_MIN_WIDTH = 56
 OUTLINE_COLOR_FIELD_MIN_WIDTH = 140  # ASS &HAABBGGRR (10 文字 / 実測 138px)
 # 役割別カラーの並び順と表示名 (テロップ/アウトラインで共通)
 COLOR_ROLE_LABELS = ("配信者", "サブ", "コメント")
@@ -2914,10 +2918,18 @@ class SettingsWindow(QWidget):
         grid.setColumnStretch(1, 1)
         grid.setColumnStretch(3, 1)
 
+        # 項目名ラベルの幅を覚えておき、最後に左右を揃える (下の setColumnMinimumWidth)
+        label_widths = []
+
+        def column_label(text):
+            label = self._make_column_label(text)
+            label_widths.append(label.minimumWidth())
+            return label
+
         # 1 組を置く。col は 0 (左組) か 2 (右組)。
         # widget には QWidget と QLayout のどちらも渡せる (色欄などは横並びの入れ物)。
         def place(row, col, label, widget):
-            grid.addWidget(self._make_column_label(label), row, col)
+            grid.addWidget(column_label(label), row, col)
             if isinstance(widget, QWidget):
                 grid.addWidget(widget, row, col + 1)
             else:
@@ -2926,7 +2938,7 @@ class SettingsWindow(QWidget):
         # 中身が横に広いものは行いっぱいを使う
         # (テロップカラー / プレビュー / アウトラインカラー / 装飾 の 4 つ)。
         def place_wide(row, label, widget):
-            grid.addWidget(self._make_column_label(label), row, 0)
+            grid.addWidget(column_label(label), row, 0)
             if isinstance(widget, QWidget):
                 grid.addWidget(widget, row, 1, 1, 3)
             else:
@@ -3014,7 +3026,8 @@ class SettingsWindow(QWidget):
         self.font_add_button.clicked.connect(self._on_add_font)
         font_row_layout = QHBoxLayout()
         font_row_layout.setContentsMargins(0, 0, 0, 0)
-        font_row_layout.addWidget(self.font_family_combo)
+        # 余った幅はコンボへ。ボタンは文言ぶんの幅のままにする
+        font_row_layout.addWidget(self.font_family_combo, 1)
         font_row_layout.addWidget(self.font_add_button)
         place(row, 0, "フォントの大きさ", self.font_size_edit)
         place(row, 2, "フォント種類", font_row_layout)
@@ -3092,10 +3105,12 @@ class SettingsWindow(QWidget):
         place(row, 2, "表示位置", self.alignment_combo)
         row += 1
 
-        # 余白 (左/右/下) を横並びで配置。右組は空ける (3 つで 1 組のため)
-        self.margin_l_edit = self._make_int_edit()
-        self.margin_r_edit = self._make_int_edit()
-        self.margin_v_edit = self._make_int_edit()
+        # 余白 (左/右/下) を横並びで配置。右組は空ける (3 つで 1 組のため)。
+        # 3 つとも狭めにする。普通の入力欄の幅だとこの行だけで 480px を超え、
+        # 左の組が右の組より広くなってしまう。
+        self.margin_l_edit = self._make_int_edit(MARGIN_FIELD_MIN_WIDTH)
+        self.margin_r_edit = self._make_int_edit(MARGIN_FIELD_MIN_WIDTH)
+        self.margin_v_edit = self._make_int_edit(MARGIN_FIELD_MIN_WIDTH)
         margin_layout = QHBoxLayout()
         margin_layout.setContentsMargins(0, 0, 0, 0)
         margin_layout.addWidget(QLabel(tr("左")))
@@ -3106,6 +3121,13 @@ class SettingsWindow(QWidget):
         margin_layout.addWidget(self.margin_v_edit)
         place(row, 0, "余白", margin_layout)
         row += 1
+
+        # 左の組と右の組をちょうど半分ずつにする。
+        # 項目名の 2 列 (0 と 2) を「いちばん長い文言」の幅へ揃え、
+        # 入力欄の 2 列 (1 と 3) は同じ伸び代で余りを分け合う (上の setColumnStretch)。
+        label_width = max(label_widths)
+        grid.setColumnMinimumWidth(0, label_width)
+        grid.setColumnMinimumWidth(2, label_width)
 
         layout.addLayout(grid)
         layout.addStretch(1)
@@ -3514,10 +3536,10 @@ class SettingsWindow(QWidget):
         return label
 
     # 整数入力用の QLineEdit を生成する (バリデータ付き)
-    def _make_int_edit(self):
+    def _make_int_edit(self, min_width=INPUT_FIELD_MIN_WIDTH):
         edit = QLineEdit()
         edit.setValidator(QIntValidator())
-        edit.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
+        edit.setMinimumWidth(min_width)
         return edit
 
     # 小数入力用の QLineEdit を生成する (バリデータ付き / resolve19)
