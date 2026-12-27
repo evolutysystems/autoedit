@@ -1144,7 +1144,8 @@ def _write_clips(input_path, settings, clips, progress_cb=None, result_callback=
     started_at = time.monotonic()
     ffmpeg_runner.ensure_available(settings.get("ffmpeg", {}))
     # GPU を使えるかを 1 回だけ判定する (ver16 resolve §2.1)
-    ffmpeg_runner.prepare_hardware_encode(settings.get("ffmpeg", {}))
+    ffmpeg_runner.prepare_hardware_encode(settings.get("ffmpeg", {}),
+                                          progress_cb=progress_cb)
     # 出力キャンバスを素材等倍へ解決し、実行用の設定コピーへ書き戻す (resolve3 R2)。
     # これで ffmpeg.output_* を読む既存の全工程が解決値を見る。
     # setting.json の保存値は変えない (deepcopy するため)。

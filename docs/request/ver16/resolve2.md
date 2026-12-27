@@ -361,6 +361,23 @@ probe_and_measure(ffmpeg_exe, adapters, app_version,
 手動のときだけ `force=True` で `is_probe_valid` を飛ばす。** 自動経路の挙動は変えない。
 `failures` は測り直しで 0 に戻る (`probe()` が 0 を入れて返すため、追加の手当ては要らない)。
 
+> **S3 で判明 (2026-12-27): 「PC性能判定」の本体は `force=True` では足りない。**
+> `prepare_hardware_encode()` が呼ぶのは可否だけの `hwaccel.probe()` で、速さは測らない。
+> そこで**手動用の入口を別に立てた**。
+>
+> ```python
+> ffmpeg_runner.measure_hardware_encode(ffmpeg_settings, progress_cb=None, cancel_cb=None)
+>     → 保存済みの hardware_probe / 中止・失敗のときは None
+> ```
+>
+> 設定から FFmpeg のパス・品質の読み替え・比較相手 (`video_codec` / `preset` / `crf`)・
+> 測定条件 (§1.3) を解決して `hwaccel.probe_and_measure()` を呼び、結果を
+> `save_hardware_probe()` で書くところまでを引き受ける。**覚えてある結果は一切見ない**
+> ので、こちらに `force` は要らない。画面 (S4) はこの 1 本を呼ぶだけでよい。
+>
+> `prepare_hardware_encode(..., force=True)` も残す。可否だけを測り直す軽い口として、
+> 「GPU で書き出す」を手で切り替えたときなどに使える。
+
 ---
 
 ## 6. `setting.json`
@@ -585,7 +602,7 @@ GPU の無い環境でも回るよう、`hwaccel` の実測関数をモックし
 |---|---|
 | S1 | ~~`hwaccel` に速さの実測を足す (§1)。素材と尺を実測で確定 (Q7) / 初期化の差し引きの妥当性を確認 / 単体テスト~~ → **実装済み (2026-12-27)**。`measure()` / `probe_and_measure()` / 中止と打ち切り / 可否判定の再試行 (§1.5) / 単体テスト 15 件 |
 | S2 | ~~`hardware_probe` の新キー 3 つ (§6) と既定補完・配布サニタイズ・移行テスト。あわせて §1.3 の測定条件も `setting.json` へ出す~~ → **実装済み (2026-12-27)**。`hardware_measure` を新設し、`_RESET_STATE_PATHS` を追記。移行テスト 5 件 (配布物のサニタイズは `main_window.spec` を構文解析で突き合わせ) |
-| S3 | `prepare_hardware_encode(..., force=False)` の追加 (§5) + 単体テスト。**あわせて自動判定の進捗表示 (Q5) を 5 か所へ渡す** |
+| S3 | ~~`prepare_hardware_encode(..., force=False)` の追加 (§5) + 単体テスト。あわせて自動判定の進捗表示 (Q5) を 5 か所へ渡す~~ → **実装済み (2026-12-27)**。`force` と `progress_cb` を追加し、手動用の入口 `measure_hardware_encode()` を新設 (§5 の囲み)。5 か所へ `progress_cb` を渡し、`catalog_en` へ対訳を 1 行。単体テスト 13 件 |
 | S4 | モーダル (`gui/hwaccel_probe_dialog.py`) → 設定画面の「PC性能判定」ブロック (§3) → チュートリアル W5 (§9)。`catalog_en` の対訳と `docs/layout/*.html` への反映を同時に行う |
 | S5 | `docs/design/design.md` と `test_matrix.md` へ反映 / resolve.md の「Figma」記述と §2.2「速度は測らない」を本書の決定へ合わせる |
 

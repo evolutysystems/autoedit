@@ -77,7 +77,8 @@ def run_pipeline(input_path, settings, progress_cb=None, subtitle_review_callbac
     ffmpeg_runner.ensure_available(ffmpeg_cfg)
     # GPU を使えるかを 1 回だけ判定する (ver16 resolve §2.1)。
     # 覚えてある結果が使えれば測らない。失敗しても CPU で続く。
-    ffmpeg_runner.prepare_hardware_encode(ffmpeg_cfg)
+    # 測りに行くときだけ進捗を 1 行出す (resolve2 Q5)。
+    ffmpeg_runner.prepare_hardware_encode(ffmpeg_cfg, progress_cb=progress_cb)
     # 工程に入る前に「読める動画か」「置き場があるか」を確かめる
     # (docs/error/fromUser/resolve.md §6-8・§6-12-4)。
     # 従来は存在確認しかしておらず、読めない動画は音量解析まで進んでから
@@ -174,7 +175,8 @@ def run_from_project(project_path, settings, progress_cb=None,
     ffmpeg_runner.ensure_available(ffmpeg_cfg)
     # GPU を使えるかを 1 回だけ判定する (ver16 resolve §2.1)。
     # 覚えてある結果が使えれば測らない。失敗しても CPU で続く。
-    ffmpeg_runner.prepare_hardware_encode(ffmpeg_cfg)
+    # 測りに行くときだけ進捗を 1 行出す (resolve2 Q5)。
+    ffmpeg_runner.prepare_hardware_encode(ffmpeg_cfg, progress_cb=progress_cb)
 
     cfg = timeline_builder.timeline_config(settings)
     load_path = restore_path or project_path

@@ -282,7 +282,7 @@ def _run_from_archive_project(project_path, settings, progress_cb=None,
     ffmpeg_runner.ensure_available(ffmpeg_cfg)
     # GPU を使えるかを 1 回だけ判定する (ver16 resolve §2.1)。
     # 覚えてある結果が使えれば測らない。失敗しても CPU で続く。
-    ffmpeg_runner.prepare_hardware_encode(ffmpeg_cfg)
+    ffmpeg_runner.prepare_hardware_encode(ffmpeg_cfg, progress_cb=progress_cb)
 
     cfg = timeline_config(settings)
     load_path = restore_path or project_path

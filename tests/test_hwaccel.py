@@ -37,6 +37,10 @@ def _ffmpeg_cfg(**overrides):
         "hardware_encode": "auto",
         "hardware_scope": "all",
         "hardware_probe": copy.deepcopy(_QSV_PROBE),
+        "hardware_measure": {                        # 速さの実測の条件 (resolve2 §1.3)
+            "size": "1920x1080", "rate": 60,
+            "duration_sec": 10, "timeout_sec": 180,
+        },
         "hardware_quality": {
             "h264_qsv": {
                 "quality_opt": "-global_quality", "quality": 20,
@@ -556,6 +560,152 @@ class ProbeRetryTest(unittest.TestCase):
         self.assertEqual(result["encoder"], "h264_amf")
         self.assertEqual(calls, ["h264_qsv", "h264_qsv",
                                  "h264_nvenc", "h264_nvenc", "h264_amf"])
+
+
+# 手で測り直す口と、自動判定の進捗表示 (resolve2 §5 / Q5 / S3)
+class ForceAndProgressTest(unittest.TestCase):
+
+    def setUp(self):
+        # 指紋が一致している = 本来なら測り直さない状態を作る
+        self.cfg = _ffmpeg_cfg()
+        self.adapters = [("Intel(R) Graphics", "32.0")]
+        patches = [
+            mock.patch.object(hwaccel, "video_adapters", return_value=self.adapters),
+            mock.patch.object(ffmpeg_runner, "_save_hardware_probe"),
+            mock.patch.object(ffmpeg_runner, "get_ffmpeg_exe", return_value="ffmpeg.exe"),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.cfg["hardware_probe"]["fingerprint"] = hwaccel.fingerprint(
+            self.adapters, "ffmpeg.exe", ffmpeg_runner._app_version())
+
+    # 覚えてある結果が使えるなら測らない (従来の挙動を変えない)
+    def test_valid_probe_is_reused(self):
+        with mock.patch.object(hwaccel, "probe") as probe:
+            self.assertEqual(ffmpeg_runner.prepare_hardware_encode(self.cfg), "h264_qsv")
+        probe.assert_not_called()
+
+    # force=True なら指紋が一致していても測り直す
+    def test_force_remeasures(self):
+        fresh = dict(self.cfg["hardware_probe"], encoder="h264_nvenc")
+        with mock.patch.object(hwaccel, "probe", return_value=fresh) as probe:
+            encoder = ffmpeg_runner.prepare_hardware_encode(self.cfg, force=True)
+        probe.assert_called_once()
+        self.assertEqual(encoder, "h264_nvenc")
+
+    # 2 回失敗して CPU 固定になったあとも、測り直せば GPU へ戻る
+    def test_force_clears_failures(self):
+        self.cfg["hardware_probe"]["failures"] = hwaccel.FAILURE_LIMIT
+        self.assertEqual(ffmpeg_runner.hardware_encoder(self.cfg), "")   # いまは CPU
+        fresh = dict(self.cfg["hardware_probe"], encoder="h264_qsv", failures=0)
+        with mock.patch.object(hwaccel, "probe", return_value=fresh):
+            encoder = ffmpeg_runner.prepare_hardware_encode(self.cfg, force=True)
+        self.assertEqual(encoder, "h264_qsv")
+        self.assertEqual(self.cfg["hardware_probe"]["failures"], 0)
+
+    # 測りに行くときだけ「出力環境を確認しています」を 1 回出す (Q5)
+    def test_progress_is_reported_once(self):
+        seen = []
+        self.cfg["hardware_probe"]["fingerprint"] = "古い指紋"      # 測り直しになる
+        fresh = dict(self.cfg["hardware_probe"], encoder="h264_qsv")
+        with mock.patch.object(hwaccel, "probe", return_value=fresh):
+            ffmpeg_runner.prepare_hardware_encode(
+                self.cfg, progress_cb=lambda ratio, label: seen.append((ratio, label)))
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0], 0.0)
+        self.assertIn("出力環境", seen[0][1])
+
+    # 覚えてある結果を使うときは進捗を出さない (一瞬だけ入れ替わるのを避ける)
+    def test_no_progress_when_reused(self):
+        seen = []
+        ffmpeg_runner.prepare_hardware_encode(
+            self.cfg, progress_cb=lambda ratio, label: seen.append(label))
+        self.assertEqual(seen, [])
+
+    # hardware_encode: "off" では判定もせず、進捗も出さない
+    def test_off_reports_nothing(self):
+        seen = []
+        cfg = _ffmpeg_cfg(hardware_encode="off")
+        with mock.patch.object(hwaccel, "probe") as probe:
+            encoder = ffmpeg_runner.prepare_hardware_encode(
+                cfg, force=True, progress_cb=lambda ratio, label: seen.append(label))
+        probe.assert_not_called()
+        self.assertEqual((encoder, seen), ("", []))
+
+    # 進捗の通知で例外が出ても判定は続ける
+    def test_progress_failure_does_not_stop(self):
+        self.cfg["hardware_probe"]["fingerprint"] = "古い指紋"
+
+        def _raise(*_args):
+            raise RuntimeError("画面が閉じられた")
+
+        fresh = dict(self.cfg["hardware_probe"], encoder="h264_qsv")
+        with mock.patch.object(hwaccel, "probe", return_value=fresh):
+            self.assertEqual(
+                ffmpeg_runner.prepare_hardware_encode(self.cfg, progress_cb=_raise),
+                "h264_qsv")
+
+
+# 「PC性能判定」の入口 (resolve2 §4 / S3)
+class MeasureEntryTest(unittest.TestCase):
+
+    def setUp(self):
+        self.cfg = _ffmpeg_cfg()
+        patches = [
+            mock.patch.object(hwaccel, "video_adapters", return_value=[]),
+            mock.patch.object(ffmpeg_runner, "get_ffmpeg_exe", return_value="ffmpeg.exe"),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    # 測ったら setting.json へ書き、渡された設定にも書き戻す
+    def test_result_is_saved(self):
+        result = {"fingerprint": "fp", "encoder": "h264_qsv", "checked_at": "",
+                  "failures": 0, "measured": True, "gpu_ms": 1800, "cpu_ms": 5400}
+        with mock.patch.object(hwaccel, "probe_and_measure", return_value=result), \
+                mock.patch.object(ffmpeg_runner, "_save_hardware_probe") as save:
+            returned = ffmpeg_runner.measure_hardware_encode(self.cfg)
+        self.assertEqual(returned, result)
+        save.assert_called_once_with(result)
+        self.assertEqual(self.cfg["hardware_probe"], result)
+
+    # 覚えてある結果は見ない (押した意味が無くなるため / §5)
+    def test_always_measures(self):
+        self.cfg["hardware_probe"]["fingerprint"] = hwaccel.fingerprint(
+            [], "ffmpeg.exe", ffmpeg_runner._app_version())
+        with mock.patch.object(hwaccel, "probe_and_measure") as measure, \
+                mock.patch.object(ffmpeg_runner, "_save_hardware_probe"):
+            ffmpeg_runner.measure_hardware_encode(self.cfg)
+        measure.assert_called_once()
+
+    # 比較相手は従来の書き出しと同じ指定 (video_codec / preset / crf)
+    def test_cpu_side_matches_current_export(self):
+        with mock.patch.object(hwaccel, "probe_and_measure", return_value=None) as measure:
+            ffmpeg_runner.measure_hardware_encode(self.cfg)
+        kwargs = measure.call_args.kwargs
+        self.assertEqual(kwargs["cpu_encoder"], "libx264")
+        self.assertEqual(kwargs["cpu_quality_options"], ["-preset", "medium", "-crf", "20"])
+        self.assertEqual(kwargs["measure_options"]["duration_sec"],
+                         self.cfg["hardware_measure"]["duration_sec"])
+
+    # 中止されたら何も保存しない (未判定のまま残す)
+    def test_cancel_saves_nothing(self):
+        before = copy.deepcopy(self.cfg["hardware_probe"])
+        with mock.patch.object(hwaccel, "probe_and_measure", return_value=None), \
+                mock.patch.object(ffmpeg_runner, "_save_hardware_probe") as save:
+            self.assertIsNone(ffmpeg_runner.measure_hardware_encode(self.cfg))
+        save.assert_not_called()
+        self.assertEqual(self.cfg["hardware_probe"], before)
+
+    # 例外が出ても画面を壊さない (None を返す)
+    def test_failure_returns_none(self):
+        with mock.patch.object(hwaccel, "probe_and_measure",
+                               side_effect=OSError("ffmpeg が無い")), \
+                mock.patch.object(ffmpeg_runner, "_save_hardware_probe") as save:
+            self.assertIsNone(ffmpeg_runner.measure_hardware_encode(self.cfg))
+        save.assert_not_called()
 
 
 class ProbeAndMeasureTest(unittest.TestCase):

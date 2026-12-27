@@ -659,7 +659,14 @@ def hardware_measure_options(ffmpeg_settings):
 # 測ったときは setting.json へ覚えさせ、**渡された ffmpeg_settings にも書き戻す**
 # (このジョブからすぐ使えるようにするため)。
 # 判定に失敗しても例外は投げない (書き出しは CPU で続けられる)。
-def prepare_hardware_encode(ffmpeg_settings):
+#
+# force=True は覚えてある結果を無視して測り直す (resolve2 §5)。
+#   ・ドライバを入れ直しただけでは指紋が変わらないため、手で測り直す口が要る
+#   ・実ジョブで 2 回失敗して CPU 固定になったあと、再挑戦する手段にもなる
+#     (測り直すと failures が 0 に戻る)
+# progress_cb(ratio, label) は**測りに行くときだけ** 1 回呼ぶ (resolve2 Q5)。
+# 覚えてある結果を使うときは呼ばない (一瞬だけ表示が入れ替わるのを避ける)。
+def prepare_hardware_encode(ffmpeg_settings, force=False, progress_cb=None):
     settings = ffmpeg_settings
     if not isinstance(settings, dict):
         return ""
@@ -669,8 +676,12 @@ def prepare_hardware_encode(ffmpeg_settings):
     adapters = hwaccel.video_adapters()
     app_version = _app_version()
     probe = settings.get("hardware_probe")
-    if hwaccel.is_probe_valid(probe, adapters, exe, app_version):
+    if not force and hwaccel.is_probe_valid(probe, adapters, exe, app_version):
         return hardware_encoder(settings)
+    # 候補が固まる環境では 1 候補 20 秒・再試行こみで最悪 120 秒かかる。
+    # 何も出ないと「実行を押したのに動かない」= フリーズと見分けが付かないため、
+    # 判定に入ることだけは伝える (resolve2 §11 Q5)。
+    _notify_progress(progress_cb, tr("出力環境を確認しています"))
     try:
         result = hwaccel.probe(
             exe, adapters, app_version,
@@ -682,6 +693,57 @@ def prepare_hardware_encode(ffmpeg_settings):
     settings["hardware_probe"] = result
     _save_hardware_probe(result)
     return hardware_encoder(settings)
+
+
+# 「PC性能判定」の入口 — 可否に加えて CPU と GPU の速さを測る (resolve2 §1・§4)
+#
+# 画面 (設定画面のボタン / チュートリアル W5) はこれを呼ぶ。自動判定と違い
+# **覚えてある結果は見ない** (押した意味が無くなるため / §5)。
+#   progress_cb(段階, 何番目, 全部で幾つ) : 段階は hwaccel.STEP_* の文字列
+#   cancel_cb() が True を返したら中止し、**None を返して何も保存しない**
+# 戻り値は保存済みの hardware_probe (中止・失敗のときは None)。
+def measure_hardware_encode(ffmpeg_settings, progress_cb=None, cancel_cb=None):
+    settings = ffmpeg_settings
+    if not isinstance(settings, dict):
+        return None
+    exe = get_ffmpeg_exe(settings)
+    try:
+        result = hwaccel.probe_and_measure(
+            exe, hwaccel.video_adapters(), _app_version(),
+            quality_resolver=lambda name: hardware_quality_options(settings, name),
+            cpu_encoder=str(settings.get("video_codec", hwaccel.CPU_ENCODER)
+                            or hwaccel.CPU_ENCODER),
+            cpu_quality_options=_cpu_quality_options(settings),
+            measure_options=hardware_measure_options(settings),
+            progress_cb=progress_cb, cancel_cb=cancel_cb,
+        )
+    except Exception:                        # noqa: BLE001 (判定の失敗で画面を壊さない)
+        _logger.warning("PC性能判定に失敗しました", exc_info=True)
+        return None
+    if result is None:                       # 中止された (未判定のまま残す)
+        _logger.info("PC性能判定は中止されました")
+        return None
+    settings["hardware_probe"] = result
+    _save_hardware_probe(result)
+    return result
+
+
+# 比較相手 (CPU) の品質オプション。従来の書き出しと同じ指定で測る
+def _cpu_quality_options(settings):
+    return [
+        "-preset", str(settings.get("preset", "medium") or "medium"),
+        "-crf", str(settings.get("crf", 20)),
+    ]
+
+
+# 進捗を 1 行知らせる (画面の都合で判定を止めない)
+def _notify_progress(progress_cb, label):
+    if progress_cb is None:
+        return
+    try:
+        progress_cb(0.0, label)
+    except Exception:                        # noqa: BLE001
+        _logger.info("判定の進捗を通知できませんでした", exc_info=True)
 
 
 # 実ジョブで落ちたことを覚える (§5)

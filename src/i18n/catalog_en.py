@@ -610,6 +610,7 @@ CATALOG = {
     '出力ディレクトリ': 'Output directory',
     '出力対象のクリップがありません (Timeline が空です)': 'There are no clips to export (the timeline is empty)',
     '出力対象のクリップがありません (使用クリップを1つ以上選択してください)。': 'There are no clips to export (select at least one clip to use).',
+    '出力環境を確認しています': 'Checking the export environment',
     '分割': 'Split',
     '切り抜き候補が見つかりませんでした。': 'No clip candidates were found.',
     '切り抜き方:': 'Crop:',
