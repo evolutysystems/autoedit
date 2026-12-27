@@ -59,6 +59,48 @@
 .tut-table .tut-row .state { font-size: 11px; color: var(--text-secondary); }
 .tut-table .tut-row .state.is-done { color: var(--accent); }
 .tut-table .tut-row .btn { padding: 4px 10px; }
+
+/* ------------------------------------------------------------------
+   PC性能判定 (設計案 / docs/request/ver16/resolve2.md §3)
+   「画質と速度」の説明文の直後に置く 1 ブロック。実装は未着手。
+   ------------------------------------------------------------------ */
+
+/* ボタン + 最終判定の日時を 1 行に組む */
+.probe-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.probe-row .when { font-size: 11px; color: var(--text-secondary); }
+
+/* 結果の 2 行 (この PC / 書き出し)。判定前は「(未判定)」と出す */
+.probe-result { display: flex; flex-direction: column; gap: 2px; }
+.probe-result .line { font-size: 11px; color: var(--text-secondary); line-height: 1.7; }
+.probe-result .line strong { color: var(--text-primary); font-weight: 600; }
+.probe-result .line.is-gpu strong { color: var(--accent); }
+
+/* ラジオ 3 択 (QRadioButton)。theme.py は指示器そのものを描き替えていないため
+   (QSS は background: transparent だけ)、Qt 既定の円形指示器になる。
+   ここは .check の四角を丸くした見立て。 */
+.radio { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.radio .dot {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--glass-bg-strong);
+    border: var(--border-width) solid var(--glass-border);
+    position: relative;
+}
+.radio.is-checked .dot { background: var(--accent); border-color: var(--accent); }
+.radio.is-checked .dot::after {
+    content: ""; position: absolute; inset: 4px;
+    border-radius: 50%; background: var(--accent-on);
+}
+.radio-group { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+
+/* ------------------------------------------------------------------
+   PC性能判定のモーダル (設計案 / resolve2 §9.3)
+   QProgressDialog + Qt.WindowModal。設定画面とウィザードの双方から出す。
+   ------------------------------------------------------------------ */
+.win--probe { width: 420px; }
+.win--probe .win-body { gap: 12px; }
+.win--probe .step { font-size: 12px; }
+.win--probe .foot { display: flex; }
+.win--probe .foot .spacer { flex: 1; }
 </style>
 </head>
 <body>
@@ -72,6 +114,9 @@
     <strong>追記 (ver15 / 設計案・未実装)</strong>: 「チュートリアル」タブと、一般タブの
     「プロジェクト保存先」「作業フォルダ」を加えてある
     (<code>docs/request/ver15/resolve.md</code> §7 / D1)。<br>
+    <strong>追記 (ver16 / 設計案・未実装)</strong>: 一般タブへ「PC性能判定」と「GPU で書き出す」を
+    加えてある (<code>docs/request/ver16/resolve2.md</code> §3)。あわせて、このページに未収録だった
+    現行の行 (「必要な空き容量」「出力サイズ」「画質と速度」「音量調節」) も入れた。<br>
     なお「アカウント」(ver5) と「ぼかし」(ver5・条件表示) のタブは、このページにまだ収録していない
     (<code>docs/layout/README.md</code> の版ずれ表)。
   </p>
@@ -154,9 +199,53 @@
                 <input class="field grow settings-field" type="text" placeholder="(空欄なら Windows の一時フォルダ)">
                 <button type="button" class="btn">参照&#8230;</button>
               </div>
+              <span class="note col2">いまの作業フォルダ: C:\Users\you\AppData\Local\Temp (空き 214 GB)</span>
+
+              <!-- general.min_free_space_gb (error/fromUser resolve §6-8)。未収録だった -->
+              <span class="label">必要な空き容量</span>
+              <input class="field settings-field" type="text" value="20 GB">
+              <span class="note col2">処理を開始する前にこの空きがあるか確認します (0 で確認しない)</span>
 
               <span class="label">自動更新</span>
               <span class="check is-checked"><span class="box"></span>起動時に更新を確認する</span>
+
+              <!-- ===== 出力 (quality resolve3 R11)。未収録だった ===== -->
+              <span class="label">出力サイズ</span>
+              <div class="combo settings-field"><span class="combo-text">素材と同じ (推奨)</span><span class="combo-arrow">&#9660;</span></div>
+              <span class="note col2">
+                「素材と同じ」は配信の解像度そのままで書き出します (拡大しないため速く、画質も落ちません)。
+                設定の 1920x1080 は上限として効くため、2K/4K は 1080p へ縮小されます
+              </span>
+
+              <span class="label">画質と速度</span>
+              <div class="combo settings-field"><span class="combo-text">標準 (推奨)</span><span class="combo-arrow">&#9660;</span></div>
+              <span class="note col2">通常はこれで足ります (画質と速さの釣り合いが最も良い設定です)</span>
+
+              <!-- ===== ver16 (設計案): PC性能判定 / resolve2 §3 ===== -->
+              <span class="label">PC性能判定</span>
+              <div class="probe-row">
+                <button type="button" class="btn btn--primary">PC性能判定を実行</button>
+                <span class="when">最終判定: 2026-12-27 14:47</span>
+              </div>
+              <div class="probe-result col2">
+                <span class="line">この PC: <strong>Intel(R) Graphics / 32.0.101.8991</strong></span>
+                <span class="line is-gpu">書き出し: <strong>h264_qsv</strong> (GPU を使います)</span>
+              </div>
+
+              <span class="label">GPU で書き出す</span>
+              <div class="radio-group">
+                <span class="radio is-checked"><span class="dot"></span>自動</span>
+                <span class="radio"><span class="dot"></span>使わない</span>
+                <span class="radio"><span class="dot"></span>指定する</span>
+                <div class="combo" style="min-width: 128px;"><span class="combo-text">h264_qsv</span><span class="combo-arrow">&#9660;</span></div>
+              </div>
+
+              <!-- ===== 音量調節 (ver9 request1)。未収録だった ===== -->
+              <span class="label">音量調節</span>
+              <span class="check is-checked"><span class="box"></span>YouTube 向けに音量を自動調節する</span>
+              <span class="note col2">
+                クリップ用・アーカイブ用の両方で音量を -14 LUFS へ揃えます (OFFで元の音量のまま出力します)
+              </span>
 
               <span class="label">無音カット</span>
               <span class="check is-checked"><span class="box"></span>無音カットを有効にする</span>
@@ -548,6 +637,76 @@
         <code>save_settings</code> の出口で <code>tutorial</code> 節はファイル側の値を採る
         (ver15 resolve.md D3)。
       </li>
+      <li>
+        <strong>PC性能判定 (ver16 / 設計案)</strong> も「保存」を押さなくてもその場で書く。
+        判定結果はアプリが書く状態であり、設定画面を「キャンセル」で閉じても測り直しに
+        ならないほうが手間が少ないため (<code>ffmpeg.hardware_probe</code> /
+        resolve2 §4)。<code>hardware_scope</code> は切り戻し用の値のため画面へ出さない。
+      </li>
+    </ul>
+  </div>
+
+  <!-- ============================================================
+       PC性能判定のモーダル (ver16 / 設計案 / resolve2 §9.3)
+       ============================================================ -->
+  <div class="win win--probe">
+    <div class="glow glow--a"></div>
+
+    <div class="titlebar">
+      <span class="title">PC性能判定</span>
+      <span class="caption-buttons"><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <span class="step">GPU で書き出す速さを測っています&#8230;</span>
+      <div class="progress"><div class="chunk" style="width: 50%;"></div><div class="value">2 / 4</div></div>
+      <span class="note">測っているあいだ、PC が一時的に重くなることがあります。</span>
+      <div class="foot">
+        <div class="spacer"></div>
+        <button type="button" class="btn">中止</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="caption">
+    設定画面の「PC性能判定を実行」と、初回ウィザードの W5
+    (<a href="tutorial_wizard.html">チュートリアル (ウィザード)</a>) から<strong>同じものを出す</strong>。
+    置き場所が 2 か所あるため、独立したクラス (<code>src/gui/hwaccel_probe_dialog.py</code>) として
+    切り出す予定 (resolve2 §9.3)。作りは自動更新のダウンロード
+    (<code>main_window.py</code> の <code>QProgressDialog</code> + <code>Qt.WindowModal</code> +
+    ワーカースレッド) を踏襲する。
+    <ul>
+      <li>
+        段階は 4 つ。<code>使える GPU を探しています…</code> →
+        <code>GPU で書き出す速さを測っています…</code> →
+        <code>CPU で書き出す速さを測っています…</code> → <code>結果をまとめています…</code>
+        (<code>hwaccel.STEP_*</code> の 4 段をそのまま文言へ訳す / 実装済み)。
+      </li>
+      <li>
+        <strong>中止できる</strong>。走っている FFmpeg を止め、結果は書かない (未判定のまま残る)。
+        開発機では押してから 0.1 秒ほどで止まった。
+      </li>
+      <li>
+        終わったら <code>QMessageBox</code> で 1 行だけ伝える。
+        <strong>速さの倍率は出さない</strong> (resolve2 Q2。実測値はログと
+        <code>setting.json</code> にのみ残す)。
+      </li>
+      <li>開発機の実測で全体 <strong>6 秒前後</strong>。ウィザードでは「1 分ほど」と案内する (安全側)。</li>
+    </ul>
+  </div>
+
+  <div class="caption">
+    <strong>結果の 2 行 (resolve2 §3.1) は状態ごとに出し分ける。</strong>
+    ページでは「GPU が速い」状態を描いている
+    (テストで押さえるのは「判定中」を除く 6 状態 / resolve2 §10)。
+    <ul>
+      <li><code>未判定</code> — この PC: (未判定) / 「PC性能判定を実行」を押すと、CPU と GPU のどちらが速いかを測ります</li>
+      <li><code>判定中</code> — この PC: 測っています… (ボタンは「判定中…」で無効)</li>
+      <li><code>GPU が速い</code> — 書き出し: h264_qsv (GPU を使います) &larr; ページの状態</li>
+      <li><code>CPU が速い</code> — 書き出し: CPU (この PC では GPU より CPU のほうが速く書き出せました)</li>
+      <li><code>GPU が使えない</code> — 書き出し: CPU (この PC で使える GPU の書き出し機能が見つかりませんでした)</li>
+      <li><code>失敗で CPU 固定</code> — 書き出し: CPU (GPU での書き出しが 2 回失敗したため)</li>
+      <li><code>可否だけ判定済み</code> — 書き出し: h264_qsv (GPU。速さはまだ測っていません) &larr; 書き出しの直前に走る自動判定だけを通った場合</li>
     </ul>
   </div>
 

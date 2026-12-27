@@ -15,6 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QColorDialog,
     QComboBox,
@@ -25,6 +26,7 @@ from PySide6.QtWidgets import (
     QLineEdit,
     QMessageBox,
     QPushButton,
+    QRadioButton,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -43,14 +45,14 @@ try:
     from src.gui import color_field, theme
     from src.i18n import tr
     from src.modules import output_profile
-    from src.utils import disk
+    from src.utils import disk, hwaccel
 except ImportError:
     sys.path.insert(
         0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     from src.gui import color_field, theme
     from src.i18n import tr
     from src.modules import output_profile
-    from src.utils import disk
+    from src.utils import disk, hwaccel
 
 DEFAULT_UI_SETTINGS = theme.DEFAULT_UI_SETTINGS
 
@@ -64,6 +66,37 @@ def _coerce_int(value, default):
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+# この PC の画面アダプタを 1 行で表す (PC性能判定の結果 1 行目 / ver16 resolve2 §3.1)
+#
+# レジストリから 0.2 ms で読めるため、覚えてある判定結果ではなく**いまの PC**を出す。
+def _adapter_text():
+    try:
+        adapters = hwaccel.video_adapters()
+    except Exception:                            # noqa: BLE001 (表示のために処理を止めない)
+        adapters = []
+    if not adapters:
+        return tr("(画面アダプタを読み取れませんでした)")
+    return "、".join("%s / %s" % (desc, version) for desc, version in adapters)
+
+
+# 判定結果の 2 行目を作る (ver16 resolve2 §3.1 の状態ごとの出し分け)
+#
+# **速さの倍率は出さない** (Q2)。どちらを使うかと、その理由だけを書く。
+def _probe_result_text(probe):
+    encoder = str(probe.get("encoder") or "")
+    failures = _coerce_int(probe.get("failures", 0), 0)
+    if failures >= hwaccel.FAILURE_LIMIT:
+        return tr("書き出し: CPU (GPU での書き出しが {count} 回失敗したため)", count=failures)
+    if encoder:
+        if probe.get("measured"):
+            return tr("書き出し: {encoder} (GPU を使います)", encoder=encoder)
+        # 書き出しの直前に走る自動判定は可否しか見ない (速さは測っていない)
+        return tr("書き出し: {encoder} (GPU。速さはまだ測っていません)", encoder=encoder)
+    if _coerce_int(probe.get("cpu_ms", 0), 0) > 0:
+        return tr("書き出し: CPU (この PC では GPU より CPU のほうが速く書き出せました)")
+    return tr("書き出し: CPU (この PC で使える GPU の書き出し機能が見つかりませんでした)")
 
 
 # ===== 定数定義 =====
@@ -1185,6 +1218,71 @@ DEFAULT_SETTINGS = {
         #   "custom" は展開せず現在値を保つ (setting.json を手で書いた値を壊さない)。
         # 新規インストールの既定は "standard"、既存利用者は "custom" のままになる。
         "quality_profile": "standard",
+        # ハードウェア (GPU) エンコードの使い方 (ver16 resolve §4)。
+        #   "auto" : 最初の書き出しの前に 1 回だけ判定し、使えるなら使う (既定 / Q5)
+        #   "off"  : 判定もせず、従来どおり video_codec (libx264) で書き出す
+        #   その他 : "h264_qsv" のようにエンコーダ名を直接指定する (切り分け用)
+        "hardware_encode": "auto",
+        # GPU を使う範囲 (切り戻し用 / ver16 resolve §3.3)。
+        #   "all" : 中間ファイルも最終出力も GPU (既定 / Q3)
+        #   "intermediate_only" / "final_only" で片方だけに絞れる
+        "hardware_scope": "all",
+        # 判定の結果。**アプリが書く値で、手で書くものではない** (ver16 resolve §2.3)。
+        # 指紋が変わる (GPU・ドライバ・FFmpeg・アプリの更新) と測り直す。
+        "hardware_probe": {
+            "fingerprint": "",
+            "encoder": "",            # "" = CPU で書き出す
+            "checked_at": "",
+            "failures": 0,            # 実ジョブでの失敗回数 (2 回で CPU 固定 / §5)
+            # 「PC性能判定」で速さまで測ったか (ver16 resolve2 §6)。
+            # 書き出しの直前に走る自動判定は可否しか見ないため false のままになり、
+            # 設定画面には「速さはまだ測っていません」と出る (resolve2 §3.1)。
+            "measured": False,
+            # 実効の所要 (ms / 初期化を差し引いた値 / resolve2 §1.2)。
+            # **画面には出さない** (Q2)。ログと、後から環境を調べるために残す。
+            "gpu_ms": 0,
+            "cpu_ms": 0,              # 打ち切られたときは打ち切った時点の値
+        },
+        # 「PC性能判定」で速さを測るときの条件 (ver16 resolve2 §1.3 / Q7)。
+        # 2026-12-27 の実測で決めた値。素材は testsrc2 を直接流し、出力は捨てる
+        # (ディスクを汚さない)。尺を縮めるとプロセス初期化の割合が増えて精度が落ち、
+        # 伸ばすと判定の待ち時間が延びる。
+        "hardware_measure": {
+            "size": "1920x1080",      # 出力設定と揃える
+            "rate": 60,
+            "duration_sec": 10,       # 判定全体で 6〜7 秒に収まる尺
+            "timeout_sec": 180,       # 1 本あたりの打ち切り (固まる環境向けの安全弁)
+        },
+        # エンコーダごとの品質指定 (ver16 resolve §3.1)。
+        # -crf は libx264 専用のため、ハードウェアでは別のオプション名へ読み替える。
+        #   quality              : 最終出力の品質値
+        #   intermediate_quality : 中間ファイルの品質値。中間 → 焼き込みで 2 回エンコード
+        #                          されるため、**最終より締めて**世代損失を抑える (§3.3)
+        #   extra                : レート制御など、常に付ける追加オプション
+        "hardware_quality": {
+            "h264_qsv": {
+                "quality_opt": "-global_quality",
+                "quality": 20,
+                "intermediate_quality": 18,
+                "preset": "medium",
+                "extra": [],
+            },
+            "h264_nvenc": {
+                "quality_opt": "-cq",
+                "quality": 23,
+                "intermediate_quality": 20,
+                "preset": "p4",
+                "extra": ["-rc", "vbr"],
+            },
+            # AMD は検証機が無いため画質を安全側 (高め) に取る (ver16 Q6)
+            "h264_amf": {
+                "quality_opt": "-qp_i",
+                "quality": 22,
+                "intermediate_quality": 20,
+                "preset": "",
+                "extra": ["-rc", "cqp"],
+            },
+        },
     },
     # 縦動画(YouTube Shorts / TikTok)対応 (request14 / resolve14)
     # 縦検出時のみ有効。フォント/改行/配置/余白は横(subtitle)設定を上書きする。
@@ -1784,6 +1882,8 @@ def _normalize_legacy_values(merged):
         changed = True
     if _fill_tutorial_nested_defaults(merged):
         changed = True
+    if _fill_ffmpeg_nested_defaults(merged):
+        changed = True
     if _migrate_ripple_delete(merged):
         changed = True
     if _migrate_preview_proxy_mode(merged):
@@ -1988,6 +2088,13 @@ def _fill_tutorial_nested_defaults(merged):
     return _fill_nested_defaults(merged, "tutorial")
 
 
+# ffmpeg セクションの入れ子 (hardware_probe / hardware_quality) も補完する
+# (ver16 resolve §4)。ここを補完しないと、更新で入った既存利用者の setting.json に
+# GPU 関連のキーがまったく現れない (ver15 の tutorial.state と同じ落とし穴)。
+def _fill_ffmpeg_nested_defaults(merged):
+    return _fill_nested_defaults(merged, "ffmpeg")
+
+
 # 指定セクションの入れ子辞書について、欠落キーを既定で再帰的に補完する。
 # _merge_with_defaults はセクション単位の浅いマージのため、入れ子辞書はユーザー値で
 # まるごと置き換わり、新バージョンで増えたキーが setting.json へ現れない。
@@ -2148,6 +2255,58 @@ def _keep_tutorial_state_from_file(payload):
     return cleaned
 
 
+# GPU の判定結果だけをファイル側の現行値へ戻す (ver16 resolve §2.4)。
+#
+# 理由はチュートリアルの進行状態とまったく同じ。判定は「最初の書き出しの直前」に走るため、
+# 設定画面や Timeline 編集画面を開いたまま書き出すと、画面が持つ古い settings の保存で
+# 判定結果が消え、次の書き出しでまた 1〜2 秒かけて測り直すことになる。
+#
+# 対象は ffmpeg.hardware_probe だけ。hardware_encode のように
+# 「利用者が設定画面で変える値」は通常どおり保存させる。
+def _keep_hardware_probe_from_file(payload):
+    if not isinstance(payload, dict):
+        return payload
+    ffmpeg = payload.get("ffmpeg")
+    if not isinstance(ffmpeg, dict) or "hardware_probe" not in ffmpeg:
+        return payload              # 判定結果を持たない保存要求は素通し
+    stored = _read_settings_file()
+    if not isinstance(stored, dict):
+        return payload              # ファイルが無い/壊れている初回はそのまま書く
+    stored_ffmpeg = stored.get("ffmpeg")
+    if not isinstance(stored_ffmpeg, dict):
+        return payload
+    stored_probe = stored_ffmpeg.get("hardware_probe")
+    if not isinstance(stored_probe, dict) or stored_probe == ffmpeg.get("hardware_probe"):
+        return payload              # 同じなら複製しない
+    cleaned = copy.deepcopy(payload)
+    cleaned["ffmpeg"]["hardware_probe"] = copy.deepcopy(stored_probe)
+    return cleaned
+
+
+# GPU の判定結果だけを setting.json へ書く (ver16 resolve §2.4)。
+#
+# ファイルを読み直して ffmpeg.hardware_probe を差し替えて書くため、
+# 画面が持つ古い設定で他の節を巻き戻すことがない。
+# 書き込みに失敗しても例外は投げない (判定の失敗で書き出しを止めない)。
+def save_hardware_probe(probe):
+    if not isinstance(probe, dict):
+        return False
+    data = _read_settings_file()
+    if not isinstance(data, dict):
+        data = copy.deepcopy(DEFAULT_SETTINGS)
+    ffmpeg = data.get("ffmpeg")
+    if not isinstance(ffmpeg, dict):
+        ffmpeg = copy.deepcopy(DEFAULT_SETTINGS["ffmpeg"])
+        data["ffmpeg"] = ffmpeg
+    ffmpeg["hardware_probe"] = copy.deepcopy(probe)
+    try:
+        _write_settings_file(data)
+    except OSError:
+        _logger.warning("GPU の判定結果を保存できませんでした", exc_info=True)
+        return False
+    return True
+
+
 # チュートリアルの進行状態だけを setting.json へ書く (ver15 resolve §2.4)。
 #
 # ファイルを読み直して tutorial.state を差し替えて書くため、
@@ -2221,6 +2380,8 @@ def save_settings(settings):
     payload = output_profile.without_runtime_canvas(settings)
     # 同じ理由で、チュートリアルの進行状態はファイル側の現行値を採る (ver15 D3)
     payload = _keep_tutorial_state_from_file(payload)
+    # GPU の判定結果も同じ (ver16 §2.4)
+    payload = _keep_hardware_probe_from_file(payload)
     _write_settings_file(payload)
 
 
@@ -2649,6 +2810,52 @@ class SettingsWindow(QWidget):
         row += 1
         self.output_note = self._make_note_label("")
         grid.addWidget(self.output_note, row, 1)
+        row += 1
+
+        # ===== PC性能判定 (ver16 resolve2 §3) =====
+        # CPU と GPU のどちらが速く書き出せるかを実際に測る。判定結果は
+        # 「保存」とは別にその場で setting.json へ書く (§4 / save_hardware_probe)。
+        self.hardware_probe_button = QPushButton(tr("PC性能判定を実行"))
+        self.hardware_probe_button.clicked.connect(self._run_hardware_probe)
+        self.hardware_checked_at = self._make_note_label("")
+        probe_row = QHBoxLayout()
+        probe_row.setContentsMargins(0, 0, 0, 0)
+        probe_row.addWidget(self.hardware_probe_button)
+        probe_row.addWidget(self.hardware_checked_at)
+        probe_row.addStretch(1)
+        grid.addWidget(self._make_column_label("PC性能判定"), row, 0)
+        grid.addLayout(probe_row, row, 1)
+        row += 1
+        # 結果の 2 行 (この PC / 書き出し)。状態ごとに出し分ける (§3.1)
+        self.hardware_device_note = self._make_note_label("")
+        grid.addWidget(self.hardware_device_note, row, 1)
+        row += 1
+        self.hardware_result_note = self._make_note_label("")
+        grid.addWidget(self.hardware_result_note, row, 1)
+        row += 1
+
+        # GPU で書き出す (auto / off / エンコーダの直接指定 / Q4)。
+        # setting.json を手で書かずに切り戻せる口として出す。
+        self.hardware_auto_radio = QRadioButton(tr("自動"))
+        self.hardware_off_radio = QRadioButton(tr("使わない"))
+        self.hardware_fixed_radio = QRadioButton(tr("指定する"))
+        self.hardware_encoder_combo = QComboBox()
+        self.hardware_mode_group = QButtonGroup(self)
+        for button in (self.hardware_auto_radio, self.hardware_off_radio,
+                       self.hardware_fixed_radio):
+            self.hardware_mode_group.addButton(button)
+        self.hardware_fixed_radio.toggled.connect(
+            self.hardware_encoder_combo.setEnabled)
+        self.hardware_encoder_combo.setEnabled(False)
+        hardware_row = QHBoxLayout()
+        hardware_row.setContentsMargins(0, 0, 0, 0)
+        hardware_row.addWidget(self.hardware_auto_radio)
+        hardware_row.addWidget(self.hardware_off_radio)
+        hardware_row.addWidget(self.hardware_fixed_radio)
+        hardware_row.addWidget(self.hardware_encoder_combo)
+        hardware_row.addStretch(1)
+        grid.addWidget(self._make_column_label("GPU で書き出す"), row, 0)
+        grid.addLayout(hardware_row, row, 1)
         row += 1
 
         # ===== 音量調節 (loudness) =====
@@ -3394,6 +3601,89 @@ class SettingsWindow(QWidget):
             text += "。1920x1080 固定のため、素材が 1080p 未満だと拡大のぶん時間が増えます"
         note.setText(tr(text))
 
+    # ===== PC性能判定 (ver16 resolve2 §3・§4) =====
+
+    # 「PC性能判定を実行」。モーダルを出して測り、結果行を書き換える
+    #
+    # 測るのは ffmpeg_runner.measure_hardware_encode() で、保存までそちらが行う
+    # (「保存」ボタンとは独立 / §4)。画面の入力中の値ではなく**保存済みの設定**を
+    # 渡すのは、FFmpeg のパスや品質の読み替えを確定値で解決するためである。
+    def _run_hardware_probe(self):
+        from src.gui import hwaccel_probe_dialog        # noqa: PLC0415 (押したときだけ読む)
+
+        ffmpeg_cfg = self._loaded_settings.setdefault("ffmpeg", {})
+        self.hardware_probe_button.setEnabled(False)
+        self.hardware_probe_button.setText(tr("判定中…"))
+        self.hardware_device_note.setText(tr("この PC: 測っています…"))
+        self.hardware_result_note.setText("")
+        _logger.info("PC性能判定を画面から実行しました")
+        try:
+            result, cancelled = hwaccel_probe_dialog.run_probe(self, ffmpeg_cfg)
+            if result is not None:
+                # setting.json への保存は measure_hardware_encode が済ませている。
+                # 画面が持つ写しも同じ値にして、結果行と次の保存を食い違わせない。
+                ffmpeg_cfg["hardware_probe"] = result
+        finally:
+            self.hardware_probe_button.setText(tr("PC性能判定を実行"))
+            self.hardware_probe_button.setEnabled(True)
+            self._update_hardware_notes()
+        # 失敗 (例外) は結果行で伝える。中止は何も出さない (未判定のまま残る)
+        if result is None and not cancelled:
+            self.hardware_result_note.setText(
+                tr("判定できませんでした (詳しくはログを見てください)"))
+
+    # 結果の 2 行を現在の判定結果から書き換える (§3.1)
+    def _update_hardware_notes(self):
+        device_note = getattr(self, "hardware_device_note", None)
+        if device_note is None:
+            return
+        probe = self._hardware_probe()
+        checked_at = str(probe.get("checked_at") or "")
+        self.hardware_checked_at.setText(
+            tr("最終判定: {when}", when=checked_at.replace("T", " ")) if checked_at else "")
+        if not checked_at:
+            device_note.setText(tr("この PC: (未判定)"))
+            self.hardware_result_note.setText(
+                tr("「PC性能判定を実行」を押すと、CPU と GPU のどちらが速いかを測ります"))
+            return
+        device_note.setText(tr("この PC: {device}", device=_adapter_text()))
+        self.hardware_result_note.setText(_probe_result_text(probe))
+
+    # 覚えてある判定結果 (無ければ空の dict)
+    def _hardware_probe(self):
+        ffmpeg_cfg = self._loaded_settings.get("ffmpeg")
+        probe = ffmpeg_cfg.get("hardware_probe") if isinstance(ffmpeg_cfg, dict) else None
+        return probe if isinstance(probe, dict) else {}
+
+    # 「GPU で書き出す」の 3 択を設定値から選び直す
+    def _load_hardware_mode(self, ffmpeg_cfg):
+        table = ffmpeg_cfg.get("hardware_quality")
+        self.hardware_encoder_combo.clear()
+        for name in sorted(table if isinstance(table, dict) else {}):
+            self.hardware_encoder_combo.addItem(str(name), str(name))
+        mode = str(ffmpeg_cfg.get("hardware_encode", "auto") or "auto").strip()
+        if mode.lower() in ("off", "false", "no"):
+            self.hardware_off_radio.setChecked(True)
+        elif mode.lower() == "auto" or not mode:
+            self.hardware_auto_radio.setChecked(True)
+        else:
+            # エンコーダ名の直接指定。表に無い名前でも選べるように足してから選ぶ
+            if self.hardware_encoder_combo.findData(mode) < 0:
+                self.hardware_encoder_combo.addItem(mode, mode)
+            self._set_combo_data(self.hardware_encoder_combo, mode)
+            self.hardware_fixed_radio.setChecked(True)
+        self.hardware_encoder_combo.setEnabled(self.hardware_fixed_radio.isChecked())
+
+    # 「GPU で書き出す」の 3 択を保存する値へ畳む
+    def _collect_hardware_mode(self, ffmpeg_cfg):
+        if self.hardware_off_radio.isChecked():
+            ffmpeg_cfg["hardware_encode"] = "off"
+        elif self.hardware_fixed_radio.isChecked():
+            ffmpeg_cfg["hardware_encode"] = str(
+                self.hardware_encoder_combo.currentData() or "auto")
+        else:
+            ffmpeg_cfg["hardware_encode"] = "auto"
+
     # ディレクトリ選択用の入力欄+ボタンを生成する
     def _make_dir_picker(self, line_edit):
         line_edit.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
@@ -3555,6 +3845,10 @@ class SettingsWindow(QWidget):
             in QUALITY_PROFILE_VALUES else "standard")
         self._update_output_note()
         self._update_work_dir_note()
+        # PC性能判定 (ver16 resolve2 §3)。判定結果はアプリが書く状態のため、
+        # 画面へは「いまどうなっているか」を出すだけで入力欄は持たない。
+        self._load_hardware_mode(ffmpeg_cfg)
+        self._update_hardware_notes()
         self.auto_update_check_check.setChecked(bool(general.get("auto_update_check", True)))
 
         # 音量調節 (ラウドネス正規化 / ver9 request1)
@@ -3988,6 +4282,9 @@ class SettingsWindow(QWidget):
         ffmpeg_cfg = settings.setdefault("ffmpeg", {})
         ffmpeg_cfg["output_scale_mode"] = str(
             self.output_scale_mode_combo.currentData() or "source")
+        # GPU で書き出す (auto / off / 直接指定 / ver16 resolve2 §3)。
+        # hardware_probe は画面から書かない (判定の出口が別に持つ / §2.4)。
+        self._collect_hardware_mode(ffmpeg_cfg)
 
         selected = str(self.quality_profile_combo.currentData() or "standard")
         loaded = getattr(self, "_loaded_quality_profile", QUALITY_PROFILE_CUSTOM)

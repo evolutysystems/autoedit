@@ -5,6 +5,7 @@
 #   W2 ログイン   … Twitch / Google / あとで (拒否できることを明記する)
 #   W3 保存先     … プロジェクト / 動画出力 / 一時保存先 (archive_work との違いも)
 #   W4 2 つの用途 … クリップ用 と アーカイブ切り抜き用
+#   W5 PC 性能判定 … CPU と GPU のどちらが速いかを測る (ver16 resolve2 §9)
 #
 # 「使い方」は扱わない。それは本物の画面へ当てるコーチマーク (overlay.py) の仕事である。
 #
@@ -46,7 +47,8 @@ PAGE_WELCOME = 0
 PAGE_LOGIN = 1
 PAGE_PATHS = 2
 PAGE_USAGE = 3
-PAGE_COUNT = 4
+PAGE_MEASURE = 4                 # W5 PC 性能判定 (ver16 resolve2 §9.1)
+PAGE_COUNT = 5
 
 
 # 窓を閉じても走り続けてよいスレッド (ログインの認可待ち)。
@@ -179,9 +181,11 @@ class TutorialWizard(QDialog):
         self._pages.addWidget(self._build_login_page())
         self._pages.addWidget(self._build_paths_page())
         self._pages.addWidget(self._build_usage_page())
+        self._pages.addWidget(self._build_measure_page())
         root.addWidget(self._pages, 1)
 
-        # 下段 (戻る / スキップ / 次へ)
+        # 下段 (戻る / スキップ / 次へ)。W5 だけ「スキップ」を隠して
+        # 「あとで測る」を出す (ver16 resolve2 §9.2)
         foot = QHBoxLayout()
         foot.setSpacing(6)
         self.back_button = QPushButton(tr("戻る"))
@@ -193,6 +197,12 @@ class TutorialWizard(QDialog):
         self.skip_button.setAutoDefault(False)
         self.skip_button.clicked.connect(self._on_skip)
         foot.addWidget(self.skip_button)
+        # 測らずに終える (W5 のみ)。最後まで見た人なのでスキップ扱いにはしない
+        self.measure_later_button = QPushButton(tr("あとで測る"))
+        self.measure_later_button.setAutoDefault(False)
+        self.measure_later_button.clicked.connect(self._on_measure_later)
+        self.measure_later_button.setVisible(False)
+        foot.addWidget(self.measure_later_button)
         self.next_button = QPushButton(tr("次へ"))
         self.next_button.setDefault(True)
         theme.mark_primary(self.next_button, solid=True)
@@ -329,6 +339,24 @@ class TutorialWizard(QDialog):
         layout.addLayout(cards)
 
         layout.addStretch(1)
+        return page
+
+    # W5 PC 性能判定 (ver16 resolve2 §9.2)
+    #
+    # 書き出しの速さは PC で大きく変わるため、全員がここで一度だけ測る。
+    # 測らずに進んでもよく、そのときは最初の書き出しで可否だけの軽い判定が走る。
+    def _build_measure_page(self):
+        page, layout = self._make_page(tr("PC の性能を測ります"))
+        layout.addWidget(self._paragraph(tr(
+            "書き出しにかかる時間は、お使いの PC によって大きく変わります。\n"
+            "この PC で CPU と GPU のどちらが速く書き出せるかを実際に測って、"
+            "速いほうを使うように設定します。")))
+        layout.addWidget(self._paragraph(tr(
+            "・1 分ほどかかります。測っているあいだ、PC が一時的に重くなることがあります。\n"
+            "・結果は保存されるので、測るのはこの 1 回だけです。\n"
+            "・あとからでも、設定画面の「一般」→「PC性能判定」で測り直せます。"), note=True))
+        layout.addStretch(1)
+        # W4 の末尾にあった案内文をここへ移した (最終ページでないと意味が崩れるため)
         layout.addWidget(self._paragraph(tr(
             "続いて、実際の画面の上で使い方を案内します。"), note=True))
         return page
@@ -359,8 +387,12 @@ class TutorialWizard(QDialog):
             "●" if number == index else "○" for number in range(PAGE_COUNT)))
         self._count_label.setText("{} / {}".format(index + 1, PAGE_COUNT))
         self.back_button.setEnabled(index > 0)
-        self.next_button.setText(
-            tr("はじめる") if index == PAGE_COUNT - 1 else tr("次へ"))
+        # W5 は「測って始める」。W5 では「スキップ」を出さず「あとで測る」に任せる
+        # (利用者から見て同じことが 2 つ並ぶため / ver16 resolve2 §9.2)
+        measuring = index == PAGE_MEASURE
+        self.next_button.setText(tr("測って始める") if measuring else tr("次へ"))
+        self.skip_button.setVisible(not measuring)
+        self.measure_later_button.setVisible(measuring)
         if index == PAGE_PATHS:
             self._update_paths_note()
 
@@ -378,10 +410,35 @@ class TutorialWizard(QDialog):
         if index == PAGE_PATHS:
             self._save_paths()
         if index >= PAGE_COUNT - 1:
+            self._measure_hardware()       # W5「測って始める」(ver16 resolve2 §9.2)
             self._finish()
             return
         self._pages.setCurrentIndex(index + 1)
         self._apply_page()
+
+    # W5「あとで測る」— 測らずに終える
+    #
+    # スキップ扱いにはしない。最終ページまで見た利用者であり、進行状態としては
+    # 「最後まで見た」が正しいため (ver16 resolve2 §9.2)。
+    def _on_measure_later(self):
+        _logger.info("チュートリアル: PC性能判定を見送りました")
+        self._finish()
+
+    # PC 性能判定を走らせ、結果を 1 行で伝える (ver16 resolve2 §9.3)
+    #
+    # 測れなくてもウィザードは必ず終える (書き出しは CPU で続けられる)。
+    def _measure_hardware(self):
+        from ..hwaccel_probe_dialog import run_probe, show_result_message  # noqa: PLC0415
+
+        ffmpeg_cfg = self._settings.get("ffmpeg")
+        if not isinstance(ffmpeg_cfg, dict):
+            return
+        _logger.info("PC性能判定をチュートリアルから実行しました")
+        try:
+            result, cancelled = run_probe(self, ffmpeg_cfg)
+            show_result_message(self, result, cancelled)
+        except Exception:                  # noqa: BLE001 (判定の失敗で初回案内を止めない)
+            _logger.warning("チュートリアルからの PC性能判定に失敗しました", exc_info=True)
 
     # スキップ (確認を 1 回 / §6.1)
     def _on_skip(self):

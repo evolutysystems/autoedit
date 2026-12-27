@@ -452,6 +452,7 @@ def _extract_clip(timeline, clip, out_path, cfg, ffmpeg_cfg, on_progress, fade_s
         cmd, total_duration=duration, on_progress=on_progress,
         progress_timeout_sec=ffmpeg_runner.get_progress_timeout_sec(ffmpeg_cfg),
         cancel_cb=cancel_cb,
+        ffmpeg_settings=ffmpeg_cfg, audio_codec=audio_codec,
     )
     return out_path
 
@@ -500,6 +501,7 @@ def _render_gap(timeline, duration, out_path, ffmpeg_cfg, on_progress,
         cmd, total_duration=duration, on_progress=on_progress,
         progress_timeout_sec=ffmpeg_runner.get_progress_timeout_sec(ffmpeg_cfg),
         cancel_cb=cancel_cb,
+        ffmpeg_settings=ffmpeg_cfg, audio_codec=audio_codec,
     )
     return out_path
 
@@ -792,5 +794,6 @@ def _composite(timeline, context, base_path, layers, cfg, ffmpeg_cfg):
         on_progress=context.progress_subcallback("オーバーレイ・字幕合成"),
         progress_timeout_sec=ffmpeg_runner.get_progress_timeout_sec(ffmpeg_cfg),
         cancel_cb=_cancel_cb(context),
+        ffmpeg_settings=ffmpeg_cfg,
     )
     return output_path

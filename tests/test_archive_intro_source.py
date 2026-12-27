@@ -89,7 +89,7 @@ class ExportIntroSourceTest(unittest.TestCase):
     def _run(self, clip_start, buffer_sec, vod=None):
         calls = []
 
-        def fake_execute(cmd, total_duration=None):
+        def fake_execute(cmd, total_duration=None, **_kwargs):
             calls.append(list(cmd))
             _touch(cmd[-1])
 
@@ -136,7 +136,7 @@ class ExportIntroSourceTest(unittest.TestCase):
 
     # ffmpeg が失敗しても保存は続けられる (None を返すだけ)
     def test_failure_leaves_no_file(self):
-        def fail(cmd, total_duration=None):
+        def fail(cmd, total_duration=None, **_kwargs):
             _touch(cmd[-1])
             raise FFmpegError("boom")
 
@@ -171,7 +171,7 @@ class BuildIntroCardSourceTest(unittest.TestCase):
     def _build(self, source, intro_source=""):
         calls = []
 
-        def fake_execute(cmd, total_duration=None):
+        def fake_execute(cmd, total_duration=None, **_kwargs):
             calls.append(list(cmd))
             _touch(cmd[-1])
 

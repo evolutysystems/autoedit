@@ -28,8 +28,8 @@ msedge --headless=old --disable-gpu --no-pdf-header-footer ^
 | `theme.css` | 共通スタイル (トークン・部品規則) | `theme.py` の `DARK` / `LIGHT` / `SHAPE` / `TIMELINE` / `_QSS_TEMPLATE` |
 | `main_window.html` | メイン画面 (最初の実行画面) | `src/gui/main_window.py`, `src/gui/archive_tab.py`, `src/gui/project_resume_row.py` |
 | `timeline_editor.html` | Timeline 編集画面 | `src/gui/timeline/timeline_editor_dialog.py`, `preview_panel.py`, `timeline_view.py` |
-| `settings_window.html` | 設定画面 (「チュートリアル」タブと一般タブのプロジェクト保存先は ver15 で実装) | `src/settings/settings_window.py` |
-| `tutorial_wizard.html` | **初回ウィザード** — ようこそ / ログイン / 保存先 / 2 つの用途の 4 段 | `docs/request/ver15/resolve.md` §4.1 / §6 |
+| `settings_window.html` | 設定画面 (「チュートリアル」タブと一般タブのプロジェクト保存先は ver15 で実装 / 一般タブの「PC性能判定」と「GPU で書き出す」、末尾の判定モーダルは ver16 の設計案) | `src/settings/settings_window.py` |
+| `tutorial_wizard.html` | **初回ウィザード** — ようこそ / ログイン / 保存先 / 2 つの用途の 4 段 (実装済み) + PC の性能を測る W5 (ver16 の設計案) | `docs/request/ver15/resolve.md` §4.1 / §6, `ver16/resolve2.md` §9 |
 | `tutorial_coach.html` | **コーチマーク** — 本物の画面を暗転し、部品だけ穴を空けて吹き出しを添える | `docs/request/ver15/resolve.md` §4.2 / §5 |
 
 ## 値の出どころ
