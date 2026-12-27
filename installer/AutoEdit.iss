@@ -19,7 +19,7 @@
 
 ; ---- リリース毎に更新するパラメータ -------------------------------
 #define MyAppName        "Stretheus"
-#define MyAppVersion     "1.8.8"
+#define MyAppVersion     "1.8.9"
 #define MyAppPublisher   "Evoluty Systems"
 #define MyAppExeName     "Stretheus.exe"
 
@@ -35,11 +35,11 @@
 ;  - CPU版で 2GiB 未満に収まる場合は単一ファイル: "Stretheus-v1.0.0.zip"
 ;  - 2GiB を超える場合は分割: "Stretheus-v1.0.0.zip.001,Stretheus-v1.0.0.zip.002"
 ;    (各 part は GitHub Releases の 2GiB 上限未満であること)
-#define PayloadParts     "Stretheus-v1.8.8.zip"
+#define PayloadParts     "Stretheus-v1.8.9.zip"
 
 ; 結合後zipの期待 SHA-256 (大文字16進・空文字なら検証スキップ)。
 ;  リリース時に Get-FileHash で取得して設定する (installer/README.md 参照)。
-#define PayloadSHA256    "E5C590E6F34FD7C8982431B91E31093D3AFDC3DBCB3FA23180D3AA5723EE572E"
+#define PayloadSHA256    "ADD0EB393DD8A1DDC42B2424ED9E80738E6ED5C004A09826528639F81453E17F"
 ; -------------------------------------------------------------------
 
 [Setup]
