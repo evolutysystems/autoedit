@@ -2909,72 +2909,84 @@ class SettingsWindow(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
+        # 1 行に「項目名 + 入力欄」を 2 組ならべる 4 列構成 (縦が長くなりすぎるため)。
+        # 入力欄の 2 列 (1 と 3) だけを均等に伸ばし、項目名の列は文言ぶんに留める。
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+
+        # 1 組を置く。col は 0 (左組) か 2 (右組)。
+        # widget には QWidget と QLayout のどちらも渡せる (色欄などは横並びの入れ物)。
+        def place(row, col, label, widget):
+            grid.addWidget(self._make_column_label(label), row, col)
+            if isinstance(widget, QWidget):
+                grid.addWidget(widget, row, col + 1)
+            else:
+                grid.addLayout(widget, row, col + 1)
+
+        # 中身が横に広いものは行いっぱいを使う
+        # (テロップカラー / プレビュー / アウトラインカラー / 装飾 の 4 つ)。
+        def place_wide(row, label, widget):
+            grid.addWidget(self._make_column_label(label), row, 0)
+            if isinstance(widget, QWidget):
+                grid.addWidget(widget, row, 1, 1, 3)
+            else:
+                grid.addLayout(widget, row, 1, 1, 3)
+
         row = 0
 
-        # テロップ生成 ON/OFF (要件②)
+        # テロップ生成 ON/OFF (要件②) / 字幕編集画面 ON/OFF
+        # 字幕編集画面は GUI ランチャ実行時のみ有効 (CLI 実行では画面は出ない)
         self.subtitle_enabled_check = QCheckBox(tr("テロップ生成を有効にする"))
-        grid.addWidget(self._make_column_label("テロップ生成"), row, 0)
-        grid.addWidget(self.subtitle_enabled_check, row, 1)
-        row += 1
-
-        # 字幕編集画面 ON/OFF (GUI ランチャ実行時のみ有効。CLI 実行では画面は出ない)
         self.review_enabled_check = QCheckBox(tr("焼き込み前に字幕編集画面を開く"))
-        grid.addWidget(self._make_column_label("字幕編集"), row, 0)
-        grid.addWidget(self.review_enabled_check, row, 1)
+        place(row, 0, "テロップ生成", self.subtitle_enabled_check)
+        place(row, 2, "字幕編集", self.review_enabled_check)
         row += 1
 
         # ===== 発話検出 (テロップ表示の絞り込み) =====
         # 無音カット閾値とは別に、テロップを表示する発話区間を判定する閾値群
-        # 発話検出 ON/OFF
-        self.speech_gate_enabled_check = QCheckBox(tr("発話区間のみテロップを表示する"))
-        grid.addWidget(self._make_column_label("発話検出"), row, 0)
-        grid.addWidget(self.speech_gate_enabled_check, row, 1)
-        row += 1
-
+        # 発話検出 ON/OFF と、発話区間検出の最小無音長 (float)
+        #
         # 発話検出閾値(dB) は resolve7 により UI から削除。
         # テロップの発話絞り込みは無効化され、無音カットの単一閾値へ一本化された。
-
-        # 発話区間検出の最小無音長 (float)
+        self.speech_gate_enabled_check = QCheckBox(tr("発話区間のみテロップを表示する"))
         self.speech_min_duration_edit = QLineEdit()
         self.speech_min_duration_edit.setPlaceholderText(tr(PLACEHOLDER_SPEECH_MIN_DURATION))
         self.speech_min_duration_edit.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
-        grid.addWidget(self._make_column_label("発話最小無音長(秒)"), row, 0)
-        grid.addWidget(self.speech_min_duration_edit, row, 1)
+        place(row, 0, "発話検出", self.speech_gate_enabled_check)
+        place(row, 2, "発話最小無音長(秒)", self.speech_min_duration_edit)
         row += 1
 
-        # 絞り込み方式 (ドロップダウン: value/text 分離)
+        # 絞り込み方式 (ドロップダウン: value/text 分離) と 表示区間の前後パディング (float)
         self.speech_gate_mode_combo = self._make_value_combo(SPEECH_GATE_MODE_OPTIONS)
-        grid.addWidget(self._make_column_label("絞り込み方式"), row, 0)
-        grid.addWidget(self.speech_gate_mode_combo, row, 1)
-        row += 1
-
-        # 表示区間の前後パディング (float)
         self.speech_pad_edit = QLineEdit()
         self.speech_pad_edit.setPlaceholderText(tr(PLACEHOLDER_SPEECH_PAD))
         self.speech_pad_edit.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
-        grid.addWidget(self._make_column_label("前後パディング(秒)"), row, 0)
-        grid.addWidget(self.speech_pad_edit, row, 1)
+        place(row, 0, "絞り込み方式", self.speech_gate_mode_combo)
+        place(row, 2, "前後パディング(秒)", self.speech_pad_edit)
         row += 1
 
         # ===== 音声認識 (Whisper) 実行環境 =====
-        # 実行デバイス (CUDA 不使用方針により CPU のみ / resolve8.md)
+        # 実行デバイス (CUDA 不使用方針により CPU のみ / resolve8.md) と 計算精度 (auto: int8)
         self.whisper_device_combo = self._make_value_combo(WHISPER_DEVICE_OPTIONS)
-        grid.addWidget(self._make_column_label("実行デバイス"), row, 0)
-        grid.addWidget(self.whisper_device_combo, row, 1)
-        row += 1
-
-        # 計算精度 (auto: CPU 実行のため int8)
         self.whisper_compute_type_combo = self._make_value_combo(WHISPER_COMPUTE_TYPE_OPTIONS)
-        grid.addWidget(self._make_column_label("計算精度"), row, 0)
-        grid.addWidget(self.whisper_compute_type_combo, row, 1)
+        place(row, 0, "実行デバイス", self.whisper_device_combo)
+        place(row, 2, "計算精度", self.whisper_compute_type_combo)
         row += 1
 
-        # 字幕言語
+        # 字幕言語 と 改行方式 (request11): BudouX(文節) / 文字数
         self.language_combo = QComboBox()
         self.language_combo.addItems(SUBTITLE_LANGUAGES)
         self.language_combo.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
-        grid.addWidget(self._make_column_label("字幕言語"), row, 0)
-        grid.addWidget(self.language_combo, row, 1)
+        self.wrap_engine_combo = self._make_value_combo(WRAP_ENGINE_OPTIONS)
+        place(row, 0, "字幕言語", self.language_combo)
+        place(row, 2, "改行方式", self.wrap_engine_combo)
+        row += 1
+
+        # 1行下限文字数 (BudouX 時のみ有効) と 1行最大文字数 (ともに整数のみ)
+        self.min_line_length_edit = self._make_int_edit()
+        self.max_line_length_edit = self._make_int_edit()
+        place(row, 0, "1行下限文字数", self.min_line_length_edit)
+        place(row, 2, "1行最大文字数", self.max_line_length_edit)
         row += 1
 
         # テロップ役割別カラー (配信者 / サブ / コメント) — HTML #RRGGBB 形式 (アルファ無し)
@@ -2986,20 +2998,15 @@ class SettingsWindow(QWidget):
         self.sub_color_edit.setPlaceholderText(PLACEHOLDER_SUB_COLOR)
         self.comment_color_edit = QLineEdit()
         self.comment_color_edit.setPlaceholderText(PLACEHOLDER_COMMENT_COLOR)
-        grid.addWidget(self._make_column_label("テロップカラー"), row, 0)
-        grid.addLayout(self._make_color_role_row(
+        place_wide(row, "テロップカラー", self._make_color_role_row(
             (self.color_edit, self.sub_color_edit, self.comment_color_edit),
-            with_alpha=False, field_width=COLOR_FIELD_MIN_WIDTH), row, 1)
+            with_alpha=False, field_width=COLOR_FIELD_MIN_WIDTH))
         row += 1
 
-        # フォントの大きさ (整数のみ)
+        # フォントの大きさ (整数のみ) と フォント種類 + フォント追加ボタン
+        # フォント種類の各項目はそのフォント自身で描画され、プレビュー代わりになる
+        # (resolve16 §4.1)
         self.font_size_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("フォントの大きさ"), row, 0)
-        grid.addWidget(self.font_size_edit, row, 1)
-        row += 1
-
-        # フォント種類 (インストール済 + 追加フォント一覧から選択) + フォント追加ボタン
-        # 各項目はそのフォント自身で描画され、プレビュー代わりになる (resolve16 §4.1)
         self.font_family_combo = self._make_font_family_combo()
         # チュートリアルから名前で指せるよう属性として持つ (ver15 resolve §3.1)
         self.font_add_button = QPushButton(tr("追加…"))
@@ -3009,14 +3016,13 @@ class SettingsWindow(QWidget):
         font_row_layout.setContentsMargins(0, 0, 0, 0)
         font_row_layout.addWidget(self.font_family_combo)
         font_row_layout.addWidget(self.font_add_button)
-        grid.addWidget(self._make_column_label("フォント種類"), row, 0)
-        grid.addLayout(font_row_layout, row, 1)
+        place(row, 0, "フォントの大きさ", self.font_size_edit)
+        place(row, 2, "フォント種類", font_row_layout)
         row += 1
 
         # フォントプレビュー (選択中フォントでサンプル文字を描画 / resolve16 §4.1)
         self.font_preview_label = QLabel(FONT_PREVIEW_SAMPLE_TEXT)
-        grid.addWidget(self._make_column_label("プレビュー"), row, 0)
-        grid.addWidget(self.font_preview_label, row, 1)
+        place_wide(row, "プレビュー", self.font_preview_label)
         row += 1
 
         # 追加可能フォントの注意書き (同カラムに小さく記載 / resolve16 §4.2)
@@ -3026,30 +3032,12 @@ class SettingsWindow(QWidget):
         note_font = QFont(font_note_label.font())
         note_font.setPointSize(FONT_NOTE_POINT_SIZE)
         font_note_label.setFont(note_font)
-        grid.addWidget(font_note_label, row, 1)
+        grid.addWidget(font_note_label, row, 1, 1, 3)
         row += 1
 
         # 選択変更でプレビュー(現在値+サンプル欄)を更新する
         self.font_family_combo.currentIndexChanged.connect(self._update_font_preview)
         self._update_font_preview()  # 初期表示
-
-        # 改行方式 (request11): BudouX(文節) / 文字数
-        self.wrap_engine_combo = self._make_value_combo(WRAP_ENGINE_OPTIONS)
-        grid.addWidget(self._make_column_label("改行方式"), row, 0)
-        grid.addWidget(self.wrap_engine_combo, row, 1)
-        row += 1
-
-        # 1行下限文字数 (整数のみ / BudouX 時のみ有効)
-        self.min_line_length_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("1行下限文字数"), row, 0)
-        grid.addWidget(self.min_line_length_edit, row, 1)
-        row += 1
-
-        # 1行最大文字数 (整数のみ)
-        self.max_line_length_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("1行最大文字数"), row, 0)
-        grid.addWidget(self.max_line_length_edit, row, 1)
-        row += 1
 
         # アウトライン役割別カラー (配信者 / サブ / コメント)
         # ASS 形式 &HAABBGGRR / アルファ有り。テロップカラーと同じく横 1 行へ並べる
@@ -3060,24 +3048,19 @@ class SettingsWindow(QWidget):
         self.sub_outline_color_edit.setPlaceholderText(PLACEHOLDER_OUTLINE_COLOR)
         self.comment_outline_color_edit = QLineEdit()
         self.comment_outline_color_edit.setPlaceholderText(PLACEHOLDER_OUTLINE_COLOR)
-        grid.addWidget(self._make_column_label("アウトラインカラー"), row, 0)
-        grid.addLayout(self._make_color_role_row(
+        place_wide(row, "アウトラインカラー", self._make_color_role_row(
             (self.outline_color_edit, self.sub_outline_color_edit,
              self.comment_outline_color_edit),
-            with_alpha=True, field_width=OUTLINE_COLOR_FIELD_MIN_WIDTH), row, 1)
+            with_alpha=True, field_width=OUTLINE_COLOR_FIELD_MIN_WIDTH))
         row += 1
 
-        # アウトラインの太さ (整数のみ)
+        # アウトラインの太さ (整数のみ) と 背景/影の色 (ASS 形式 &HAABBGGRR / アルファ有り)
         self.outline_width_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("アウトラインの太さ"), row, 0)
-        grid.addWidget(self.outline_width_edit, row, 1)
-        row += 1
-
-        # 背景/影の色 (ASS 形式 &HAABBGGRR / アルファ有り)
         self.back_color_edit = QLineEdit()
         self.back_color_edit.setPlaceholderText(PLACEHOLDER_BACK_COLOR)
-        grid.addWidget(self._make_column_label("背景/影の色"), row, 0)
-        grid.addLayout(self._make_color_picker(self.back_color_edit, with_alpha=True), row, 1)
+        place(row, 0, "アウトラインの太さ", self.outline_width_edit)
+        place(row, 2, "背景/影の色",
+              self._make_color_picker(self.back_color_edit, with_alpha=True))
         row += 1
 
         # 装飾 (太字/斜体/下線/打消し線) を横並びで配置
@@ -3092,35 +3075,24 @@ class SettingsWindow(QWidget):
         decoration_layout.addWidget(self.underline_check)
         decoration_layout.addWidget(self.strikeout_check)
         decoration_layout.addStretch(1)
-        grid.addWidget(self._make_column_label("装飾"), row, 0)
-        grid.addLayout(decoration_layout, row, 1)
+        place_wide(row, "装飾", decoration_layout)
         row += 1
 
-        # 文字間隔 (整数のみ)
+        # 文字間隔 と 回転角度 (ともに整数のみ)
         self.spacing_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("文字間隔"), row, 0)
-        grid.addWidget(self.spacing_edit, row, 1)
-        row += 1
-
-        # 回転角度 (整数のみ)
         self.angle_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("回転角度"), row, 0)
-        grid.addWidget(self.angle_edit, row, 1)
+        place(row, 0, "文字間隔", self.spacing_edit)
+        place(row, 2, "回転角度", self.angle_edit)
         row += 1
 
-        # 縁取りスタイル (ドロップダウン: value/text 分離)
+        # 縁取りスタイル と 表示位置 (ドロップダウン: value/text 分離)
         self.border_style_combo = self._make_value_combo(BORDER_STYLE_OPTIONS)
-        grid.addWidget(self._make_column_label("縁取りスタイル"), row, 0)
-        grid.addWidget(self.border_style_combo, row, 1)
-        row += 1
-
-        # 表示位置 (ドロップダウン: value/text 分離)
         self.alignment_combo = self._make_value_combo(ALIGNMENT_OPTIONS)
-        grid.addWidget(self._make_column_label("表示位置"), row, 0)
-        grid.addWidget(self.alignment_combo, row, 1)
+        place(row, 0, "縁取りスタイル", self.border_style_combo)
+        place(row, 2, "表示位置", self.alignment_combo)
         row += 1
 
-        # 余白 (左/右/下) を横並びで配置
+        # 余白 (左/右/下) を横並びで配置。右組は空ける (3 つで 1 組のため)
         self.margin_l_edit = self._make_int_edit()
         self.margin_r_edit = self._make_int_edit()
         self.margin_v_edit = self._make_int_edit()
@@ -3132,8 +3104,7 @@ class SettingsWindow(QWidget):
         margin_layout.addWidget(self.margin_r_edit)
         margin_layout.addWidget(QLabel(tr("下")))
         margin_layout.addWidget(self.margin_v_edit)
-        grid.addWidget(self._make_column_label("余白"), row, 0)
-        grid.addLayout(margin_layout, row, 1)
+        place(row, 0, "余白", margin_layout)
         row += 1
 
         layout.addLayout(grid)

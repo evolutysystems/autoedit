@@ -17,7 +17,7 @@
    すべて見える幅 (520px) で描き、最小幅の内訳を注記で示す。
    ------------------------------------------------------------------ */
 
-.win--settings { width: 520px; height: 760px; display: flex; flex-direction: column; }
+.win--settings { width: 760px; height: 760px; display: flex; flex-direction: column; }
 .win--settings .win-body { flex: 1; min-height: 0; }
 
 .settings-field { min-width: var(--input-min-width); }
@@ -262,37 +262,43 @@
                字幕タブ (_build_subtitle_tab)
                ====================================================== -->
           <div class="tabpage" data-page="subtitle">
-            <div class="form-grid">
+            <!-- 2 列ならべ (1 行に「項目名 + 入力欄」を 2 組)。
+                 テロップカラー / プレビュー / アウトラインカラー / 装飾 の 4 つだけは
+                 中身が横に広いため、これまでどおり行いっぱいを使う。 -->
+            <div class="form-grid two-col">
               <span class="label">テロップ生成</span>
               <span class="check is-checked"><span class="box"></span>テロップ生成を有効にする</span>
-
               <span class="label">字幕編集</span>
               <span class="check is-checked"><span class="box"></span>焼き込み前に字幕編集画面を開く</span>
 
               <span class="label">発話検出</span>
               <span class="check"><span class="box"></span>発話区間のみテロップを表示する</span>
-
               <span class="label">発話最小無音長(秒)</span>
               <input class="field settings-field" type="text" placeholder="発話区間検出の最小無音長(例: 0.2)">
 
               <span class="label">絞り込み方式</span>
               <div class="combo settings-field"><span class="combo-text">前後の無音を切詰め</span><span class="combo-arrow">&#9660;</span></div>
-
               <span class="label">前後パディング(秒)</span>
               <input class="field settings-field" type="text" placeholder="表示区間の前後パディング秒(例: 0.1)">
 
               <span class="label">実行デバイス</span>
               <div class="combo settings-field"><span class="combo-text">CPU</span><span class="combo-arrow">&#9660;</span></div>
-
               <span class="label">計算精度</span>
               <div class="combo settings-field"><span class="combo-text">自動</span><span class="combo-arrow">&#9660;</span></div>
 
               <span class="label">字幕言語</span>
               <div class="combo settings-field"><span class="combo-text">ja</span><span class="combo-arrow">&#9660;</span></div>
+              <span class="label">改行方式</span>
+              <div class="combo settings-field"><span class="combo-text">BudouX(文節)</span><span class="combo-arrow">&#9660;</span></div>
 
-              <!-- テロップ役割別カラー: 縦 3 行から横 1 行へ (resolve4 S2) -->
+              <span class="label">1行下限文字数</span>
+              <input class="field settings-field" type="text" value="12">
+              <span class="label">1行最大文字数</span>
+              <input class="field settings-field" type="text" value="20">
+
+              <!-- テロップ役割別カラー: 横 3 列ぶん使うため行いっぱい (resolve4 S2) -->
               <span class="label">テロップカラー</span>
-              <div class="role-colors">
+              <div class="role-colors field-all">
                 <div class="role-col">
                   <span class="note">配信者</span>
                   <div class="row">
@@ -318,31 +324,22 @@
 
               <span class="label">フォントの大きさ</span>
               <input class="field settings-field" type="text" value="48">
-
               <span class="label">フォント種類</span>
               <div class="row">
                 <div class="combo grow settings-field"><span class="combo-text">Yu Gothic UI</span><span class="combo-arrow">&#9660;</span></div>
                 <button type="button" class="btn" title="フォントファイル(.ttf/.otf/.ttc)を追加する">追加&#8230;</button>
               </div>
 
+              <!-- プレビューは選んだフォントで描くため、横幅をそのまま使う -->
               <span class="label">プレビュー</span>
-              <span class="font-preview">あいうえお 永 ABCabc 0123</span>
+              <span class="font-preview field-all">あいうえお 永 ABCabc 0123</span>
 
               <span class="label"></span>
-              <span class="note" style="font-size: 11px;">追加できるのは .ttf / .otf / .ttc のみ</span>
-
-              <span class="label">改行方式</span>
-              <div class="combo settings-field"><span class="combo-text">BudouX(文節)</span><span class="combo-arrow">&#9660;</span></div>
-
-              <span class="label">1行下限文字数</span>
-              <input class="field settings-field" type="text" value="12">
-
-              <span class="label">1行最大文字数</span>
-              <input class="field settings-field" type="text" value="20">
+              <span class="note field-all" style="font-size: 11px;">追加できるのは .ttf / .otf / .ttc のみ</span>
 
               <!-- アウトライン役割別カラー: ASS 形式 &HAABBGGRR (透明度あり) -->
               <span class="label">アウトラインカラー</span>
-              <div class="role-colors">
+              <div class="role-colors field-all">
                 <div class="role-col">
                   <span class="note">配信者</span>
                   <div class="row">
@@ -368,15 +365,15 @@
 
               <span class="label">アウトラインの太さ</span>
               <input class="field settings-field" type="text" value="3">
-
               <span class="label">背景/影の色</span>
               <div class="row">
                 <input class="field grow settings-field" type="text" placeholder="&amp;H64000000">
                 <button type="button" class="btn swatch" style="background: #000000;"></button>
               </div>
 
+              <!-- 装飾はチェックが 4 つ並ぶため行いっぱい -->
               <span class="label">装飾</span>
-              <div class="row">
+              <div class="row field-all">
                 <span class="check is-checked"><span class="box"></span>太字</span>
                 <span class="check"><span class="box"></span>斜体</span>
                 <span class="check"><span class="box"></span>下線</span>
@@ -385,13 +382,11 @@
 
               <span class="label">文字間隔</span>
               <input class="field settings-field" type="text" value="0">
-
               <span class="label">回転角度</span>
               <input class="field settings-field" type="text" value="0">
 
               <span class="label">縁取りスタイル</span>
               <div class="combo settings-field"><span class="combo-text">縁取り + ドロップシャドウ</span><span class="combo-arrow">&#9660;</span></div>
-
               <span class="label">表示位置</span>
               <div class="combo settings-field"><span class="combo-text">下段（中央）</span><span class="combo-arrow">&#9660;</span></div>
 
@@ -616,9 +611,12 @@
   </div>
 
   <div class="caption">
-    全タブが「項目名ラベル (最小 100px) + 入力欄 (最小 160px)」の 2 列グリッド
+    各タブは「項目名ラベル (最小 100px) + 入力欄 (最小 160px)」のグリッド
     (<code>QGridLayout</code> / 横 12px・縦 8px 間隔)。実装上の最小幅 300px はこの 2 列の合計で決まる。
     <ul>
+      <li><strong>字幕タブだけは 1 行に 2 組 (4 列)</strong> ならべる。項目が 25 行あり縦に長くなりすぎるため。
+          中身が横に広い テロップカラー / プレビュー / アウトラインカラー / 装飾 の 4 つは行いっぱいを使う。
+          空きができないよう、改行方式・1行下限文字数・1行最大文字数 を「字幕言語」の直後へ繰り上げた (25 行 → 16 行)。</li>
       <li>役割別カラー (テロップ / アウトライン) だけは横 1 行へ 3 列並べ、各列を「役割名 + 入力欄 + 色見本」の縦積みにする (resolve4 S2 / S3)。</li>
       <li>アーカイブタブのみ見出し (<code>#sectionTitle</code>) と注記をグリッドの外へ置き、節の順序を保っている。</li>
       <li>先頭タブ (一般) 選択中だけペイン左上の角丸が外れる (<code>theme.bind_tab_pane_corner</code>)。</li>
