@@ -1284,4 +1284,61 @@ CATALOG = {
     # 設定画面の一般タブ (プロジェクト保存先 / D1)
     '空の場合は出力ディレクトリ (それも空なら入力動画と同じ場所) に保存します': 'When empty, projects are saved to the output directory (or beside the input video when that is empty too)',
     '編集の途中を保存する場所です。ここに入れたものが「続きから」の一覧に出ます': 'Where an edit in progress is saved. What you put here shows up in the "Resume" list',
+
+    # PC性能判定 (ver16 resolve2 / 設定画面の一般タブ・初回ウィザードの W5)
+    'PC性能判定': 'PC performance check',
+    'PC性能判定を実行': 'Run the PC performance check',
+    '判定中…': 'Checking…',
+    '中止しています…': 'Stopping…',
+    '最終判定: {when}': 'Last checked: {when}',
+    'この PC: (未判定)': 'This PC: (not checked yet)',
+    'この PC: {device}': 'This PC: {device}',
+    'この PC: 測っています…': 'This PC: measuring…',
+    '(画面アダプタを読み取れませんでした)': '(the display adapter could not be read)',
+    '「PC性能判定を実行」を押すと、CPU と GPU のどちらが速いかを測ります':
+        'Press "Run the PC performance check" to measure whether the CPU or the GPU is faster',
+    '判定できませんでした (詳しくはログを見てください)':
+        'The check could not be completed (see the log for details)',
+    '書き出し: {encoder} (GPU を使います)': 'Export: {encoder} (the GPU will be used)',
+    '書き出し: {encoder} (GPU。速さはまだ測っていません)':
+        'Export: {encoder} (GPU. The speed has not been measured yet)',
+    '書き出し: CPU (この PC では GPU より CPU のほうが速く書き出せました)':
+        'Export: CPU (on this PC the CPU exported faster than the GPU)',
+    '書き出し: CPU (この PC で使える GPU の書き出し機能が見つかりませんでした)':
+        'Export: CPU (no usable GPU encoder was found on this PC)',
+    '書き出し: CPU (GPU での書き出しが {count} 回失敗したため)':
+        'Export: CPU (GPU export failed {count} times)',
+    # GPU で書き出す の 3 択
+    '使わない': 'Do not use',
+    '指定する': 'Choose one',
+    # 判定中のモーダル (4 段)
+    '使える GPU を探しています…': 'Looking for a usable GPU…',
+    'GPU で書き出す速さを測っています…': 'Measuring how fast the GPU exports…',
+    'CPU で書き出す速さを測っています…': 'Measuring how fast the CPU exports…',
+    '結果をまとめています…': 'Putting the results together…',
+    '測っているあいだ、PC が一時的に重くなることがあります。':
+        'Your PC may feel slow while the measurement runs.',
+    # 判定が終わったときの知らせ (倍率は出さない)
+    'この PC では GPU のほうが速く書き出せます。GPU を使う設定にしました。':
+        'On this PC the GPU exports faster. GPU export has been turned on.',
+    'この PC では CPU のほうが速く書き出せます。これまでどおり CPU で書き出します。':
+        'On this PC the CPU exports faster. Exports will keep using the CPU.',
+    'この PC で使える GPU の書き出し機能は見つかりませんでした。CPU で書き出します。':
+        'No usable GPU encoder was found on this PC. Exports will use the CPU.',
+    '性能を測れませんでした。CPU で書き出します (設定画面からやり直せます)。':
+        'The performance could not be measured. Exports will use the CPU (you can try again from the settings).',
+    # 初回ウィザードの W5
+    'PC の性能を測ります': 'Measuring your PC',
+    '測って始める': 'Measure and start',
+    'あとで測る': 'Measure later',
+    '書き出しにかかる時間は、お使いの PC によって大きく変わります。\n'
+    'この PC で CPU と GPU のどちらが速く書き出せるかを実際に測って、速いほうを使うように設定します。':
+        'How long an export takes varies a lot from PC to PC.\n'
+        'We will measure whether the CPU or the GPU exports faster on this PC, and use the faster one.',
+    '・1 分ほどかかります。測っているあいだ、PC が一時的に重くなることがあります。\n'
+    '・結果は保存されるので、測るのはこの 1 回だけです。\n'
+    '・あとからでも、設定画面の「一般」→「PC性能判定」で測り直せます。':
+        '- It takes about a minute. Your PC may feel slow while it runs.\n'
+        '- The result is saved, so this is the only time you need to measure.\n'
+        '- You can measure again later from Settings - General - PC performance check.',
 }

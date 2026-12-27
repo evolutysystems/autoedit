@@ -89,13 +89,13 @@ class WizardTest(unittest.TestCase):
         dialog._on_back()
         self.assertEqual(dialog._pages.currentIndex(), wizard.PAGE_WELCOME)
 
-    # 最後の段だけボタンが「はじめる」になる
+    # 最後の段だけボタンが「測って始める」になる (ver16 resolve2 §9.2)
     def test_last_page_button_text(self):
         dialog = self._wizard()
         first = dialog.next_button.text()
         for _ in range(wizard.PAGE_COUNT - 1):
             dialog._on_next()
-        self.assertEqual(dialog._pages.currentIndex(), wizard.PAGE_USAGE)
+        self.assertEqual(dialog._pages.currentIndex(), wizard.PAGE_MEASURE)
         self.assertNotEqual(dialog.next_button.text(), first)
 
     # 「あとで」でログインを断っても先へ進める (要望「拒否も可能」)
@@ -176,8 +176,9 @@ class WizardTest(unittest.TestCase):
     # 最後まで見たら、ウィザード完了と予約の章が進行状態へ書かれる (§4.3)
     def test_finish_marks_done_and_arms_deferred(self):
         dialog = self._wizard()
-        dialog._pages.setCurrentIndex(wizard.PAGE_USAGE)
-        dialog._on_next()
+        dialog._pages.setCurrentIndex(wizard.PAGE_MEASURE)
+        with mock.patch.object(dialog, "_measure_hardware"):
+            dialog._on_next()
         self.assertTrue(dialog.was_completed())
         states = [call[0][0] for call in self.saved.call_args_list]
         self.assertTrue(states[0]["wizard_done"])
@@ -243,6 +244,64 @@ class WizardTest(unittest.TestCase):
         self.assertTrue(started)
         self.assertTrue(opened.called)
         self.assertTrue(chain.called)
+
+    # ===== W5 PC性能判定 (docs/request/ver16/resolve2.md §9) =====
+
+    # W5 では「スキップ」を出さず「あとで測る」を出す (§9.2)
+    def test_measure_page_swaps_skip_button(self):
+        dialog = self._wizard()
+        # 窓を開いていないため isVisible() は常に False。隠されたかどうかで見る
+        dialog._pages.setCurrentIndex(wizard.PAGE_USAGE)
+        dialog._apply_page()
+        self.assertFalse(dialog.skip_button.isHidden())
+        self.assertTrue(dialog.measure_later_button.isHidden())
+        dialog._pages.setCurrentIndex(wizard.PAGE_MEASURE)
+        dialog._apply_page()
+        self.assertTrue(dialog.skip_button.isHidden())
+        self.assertFalse(dialog.measure_later_button.isHidden())
+
+    # 「測って始める」で判定を走らせ、そのまま終える
+    def test_measure_then_finish(self):
+        dialog = self._wizard()
+        dialog._pages.setCurrentIndex(wizard.PAGE_MEASURE)
+        with mock.patch.object(dialog, "_measure_hardware") as measure:
+            dialog._on_next()
+        self.assertTrue(measure.called)
+        self.assertTrue(dialog.was_completed())
+
+    # 「あとで測る」は測らずに終える。**スキップ扱いにはしない** (§9.2)
+    def test_measure_later_finishes_without_measuring(self):
+        dialog = self._wizard()
+        dialog._pages.setCurrentIndex(wizard.PAGE_MEASURE)
+        dialog._apply_page()
+        with mock.patch.object(dialog, "_measure_hardware") as measure:
+            dialog.measure_later_button.click()
+        self.assertFalse(measure.called)
+        self.assertTrue(dialog.was_completed())
+        self.assertTrue(self.saved.call_args_list[0][0][0]["wizard_done"])
+        self.assertFalse(self.saved.call_args_list[0][0][0]["skipped"])
+
+    # 判定が例外で終わってもウィザードは閉じられる (書き出しは CPU で続く)
+    def test_measure_failure_does_not_block(self):
+        dialog = self._wizard()
+        dialog._pages.setCurrentIndex(wizard.PAGE_MEASURE)
+        with mock.patch("src.gui.hwaccel_probe_dialog.run_probe",
+                        side_effect=OSError("ffmpeg が無い")):
+            dialog._on_next()
+        self.assertTrue(dialog.was_completed())
+
+    # 測った結果は 1 行で伝える (中止のときは何も出さない / §9.3)
+    def test_measure_reports_result(self):
+        dialog = self._wizard()
+        dialog._pages.setCurrentIndex(wizard.PAGE_MEASURE)
+        probe = {"encoder": "h264_qsv", "measured": True, "gpu_ms": 1, "cpu_ms": 2}
+        with mock.patch("src.gui.hwaccel_probe_dialog.run_probe",
+                        return_value=(probe, False)), \
+                mock.patch("src.gui.hwaccel_probe_dialog.show_result_message") as told:
+            dialog._on_next()
+        told.assert_called_once()
+        self.assertEqual(told.call_args[0][1], probe)
+        self.assertFalse(told.call_args[0][2])
 
     # スキップで降りたら章の案内へは繋がない (§1.3)
     def test_skipped_wizard_does_not_chain(self):
