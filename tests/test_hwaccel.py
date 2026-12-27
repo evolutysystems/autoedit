@@ -84,6 +84,9 @@ class CandidateTest(unittest.TestCase):
 class ProbeTest(unittest.TestCase):
 
     # 最初に成功した候補を採り、残りは試さない
+    #
+    # 落ちた候補は 2 回試す (稀な不調と本当に使えない環境を 1 回では見分けられない /
+    # resolve2 §1.5)。成功した候補を 2 回試すことはない。
     def test_first_success_wins(self):
         tried = []
 
@@ -93,7 +96,7 @@ class ProbeTest(unittest.TestCase):
 
         result = hwaccel.probe("ffmpeg", [], "1.8.7", prober=fake)
         self.assertEqual(result["encoder"], "h264_nvenc")
-        self.assertEqual(tried, ["h264_qsv", "h264_nvenc"])
+        self.assertEqual(tried, ["h264_qsv", "h264_qsv", "h264_nvenc"])
         self.assertEqual(result["failures"], 0)
 
     # 全部失敗したら CPU (encoder が空)
@@ -358,6 +361,260 @@ class PrepareTest(unittest.TestCase):
                 mock.patch.object(ffmpeg_runner, "get_ffmpeg_exe", return_value="ffmpeg"), \
                 mock.patch.object(hwaccel, "probe", side_effect=OSError("boom")):
             self.assertEqual(ffmpeg_runner.prepare_hardware_encode(cfg), "")
+
+
+# 書き出しログへ「実際に使ったエンコーダ」が載ること (§10)
+#
+# telemetry.export_finished は codec を渡されないと ffmpeg.video_codec
+# (= libx264 固定) へ落とすため、GPU で書き出しても CPU と見分けが付かなかった。
+# 配布テストの回収はこのログが頼りなので、3 つの書き出し経路すべてで確かめる。
+class ExportCodecTest(unittest.TestCase):
+
+    # _log_export が telemetry へ渡した codec を返す
+    def _codec_of(self, module, call):
+        captured = {}
+
+        def _capture(*args, **kwargs):
+            captured.update(kwargs)
+
+        with mock.patch.object(module.telemetry, "export_finished", _capture), \
+                mock.patch.object(module.telemetry, "report_error"):
+            call()
+        return captured.get("codec")
+
+    # アーカイブ切り抜き: 判定済みなら h264_qsv が載る
+    def test_clip_writer_reports_encoder(self):
+        from src.archive import clip_writer
+
+        settings = {"ffmpeg": _ffmpeg_cfg()}
+        codec = self._codec_of(
+            clip_writer,
+            lambda: clip_writer._log_export("p1", settings, 0.0, True))
+        self.assertEqual(codec, "h264_qsv")
+
+    # 再開からの出力
+    def test_project_resume_reports_encoder(self):
+        from src.archive import project_resume
+
+        settings = {"ffmpeg": _ffmpeg_cfg()}
+        codec = self._codec_of(
+            project_resume,
+            lambda: project_resume._log_export("p1", settings, 0.0, True))
+        self.assertEqual(codec, "h264_qsv")
+
+    # 1 本編集のパイプライン
+    def test_pipeline_runner_reports_encoder(self):
+        from src.pipeline import pipeline_runner
+
+        settings = {"ffmpeg": _ffmpeg_cfg()}
+        context = mock.Mock(project_id="p1", output_profile=None)
+        codec = self._codec_of(
+            pipeline_runner,
+            lambda: pipeline_runner._log_export(context, settings, 0.0, True))
+        self.assertEqual(codec, "h264_qsv")
+
+    # CPU のままなら "" を渡し、telemetry 側が video_codec へ落とす
+    def test_cpu_reports_empty(self):
+        from src.archive import clip_writer
+
+        settings = {"ffmpeg": _ffmpeg_cfg(hardware_encode="off")}
+        codec = self._codec_of(
+            clip_writer,
+            lambda: clip_writer._log_export("p1", settings, 0.0, True))
+        self.assertEqual(codec, "")
+
+
+# ------------------------------------------------------------------
+# 速さの実測 (docs/request/ver16/resolve2.md §1 / §10 / S1)
+#
+# 重点:
+#   ・CPU と GPU のどちらが速いかで採否が決まること (Q1)
+#   ・CPU 側は GPU の所要を超えた時点で打ち切ること (§1.1 の段階 3)
+#   ・プロセス初期化を差し引いていること (§1.2。短い素材では初期化が支配的なため)
+#   ・中止したら結果を書かないこと (§4)
+#   ・稀な不調で「GPU が使えない」と誤判定しないこと (再試行 / §1.5)
+# GPU もネットワークも使わない。FFmpeg の実行は差し替えて所要だけを与える。
+# ------------------------------------------------------------------
+
+# FFmpeg の実行を差し替える。渡した (状態, 所要 ms) を順に返し、コマンドを控える
+class _FakeRunner:
+
+    def __init__(self, *results):
+        self.results = list(results)
+        self.commands = []
+        self.limits = []
+
+    def __call__(self, command, timeout_sec, limit_ms=None, cancel_cb=None):
+        self.commands.append(list(command))
+        self.limits.append(limit_ms)
+        status, elapsed_ms = self.results.pop(0)
+        if cancel_cb is not None and cancel_cb():
+            return hwaccel.STATUS_CANCELLED, elapsed_ms, ""
+        return status, float(elapsed_ms), ""
+
+
+class MeasureTest(unittest.TestCase):
+
+    # 初期化 (6 フレーム) の所要を本番から差し引く (§1.2)
+    def test_initialisation_is_subtracted(self):
+        runner = _FakeRunner((hwaccel.STATUS_OK, 700), (hwaccel.STATUS_OK, 2700))
+        status, effective_ms, init_ms = hwaccel.measure(
+            "ffmpeg.exe", "h264_qsv", ["-global_quality", "20"], runner=runner)
+        self.assertEqual(status, hwaccel.STATUS_OK)
+        self.assertAlmostEqual(init_ms, 700.0)
+        self.assertAlmostEqual(effective_ms, 2000.0)     # 2700 − 700
+
+    # 測るのは出力設定と同じ寸法・フレームレートの testsrc2 (Q7 = (a) 直接流す)
+    def test_measure_material(self):
+        runner = _FakeRunner((hwaccel.STATUS_OK, 10), (hwaccel.STATUS_OK, 20))
+        hwaccel.measure("ffmpeg.exe", "h264_qsv", runner=runner)
+        probe_command, main_command = runner.commands
+        self.assertIn("color=c=black:s=640x360:r=30:d=0.2", probe_command)
+        self.assertIn("testsrc2=s=%s:r=%d:d=%s"
+                      % (hwaccel.MEASURE_SIZE, hwaccel.MEASURE_RATE,
+                         hwaccel.MEASURE_DURATION_SEC), main_command)
+        self.assertEqual(main_command[-2:], ["null", "-"])   # 捨て出力 (ディスクを汚さない)
+
+    # 打ち切りの基準は「相手の実効所要 + 自分の初期化」
+    def test_limit_includes_initialisation(self):
+        runner = _FakeRunner((hwaccel.STATUS_OK, 120), (hwaccel.STATUS_LIMIT, 2120))
+        status, effective_ms, _init = hwaccel.measure(
+            "ffmpeg.exe", "libx264", limit_ms=2000, runner=runner)
+        self.assertEqual(status, hwaccel.STATUS_LIMIT)
+        self.assertIsNone(runner.limits[0])                  # 初期化は打ち切らない
+        self.assertAlmostEqual(runner.limits[1], 2120.0)     # 2000 + 120
+        self.assertAlmostEqual(effective_ms, 2000.0)
+
+    # 初期化で落ちたら本番は測らない
+    def test_failed_initialisation_stops(self):
+        runner = _FakeRunner((hwaccel.STATUS_ERROR, 200), (hwaccel.STATUS_ERROR, 200))
+        status, effective_ms, _init = hwaccel.measure(
+            "ffmpeg.exe", "h264_amf", runner=runner)
+        self.assertEqual(status, hwaccel.STATUS_ERROR)
+        self.assertEqual(effective_ms, 0.0)
+        self.assertEqual(len(runner.commands), 2)            # 再試行の 2 回で終わり
+
+
+# probe の再試行 (§1.5)
+class ProbeRetryTest(unittest.TestCase):
+
+    # 1 回目に落ちても 2 回目で通れば採用する (稀な不調で誤判定しない)
+    def test_retry_after_flaky_failure(self):
+        calls = []
+
+        def _prober(_exe, encoder, _options):
+            calls.append(encoder)
+            return len(calls) > 1, "Invalid FrameType:0."
+
+        result = hwaccel.probe("ffmpeg.exe", [("Intel(R) Graphics", "32.0")], "1.0",
+                               prober=_prober)
+        self.assertEqual(result["encoder"], "h264_qsv")
+        self.assertEqual(calls, ["h264_qsv", "h264_qsv"])
+
+    # 2 回とも落ちたら次の候補へ進む (本当に使えない環境)
+    def test_gives_up_after_attempts(self):
+        calls = []
+
+        def _prober(_exe, encoder, _options):
+            calls.append(encoder)
+            return encoder == "h264_amf", ""
+
+        adapters = [("Microsoft Basic Display", "10.0")]      # 判別できない = 全候補
+        result = hwaccel.probe("ffmpeg.exe", adapters, "1.0", prober=_prober)
+        self.assertEqual(result["encoder"], "h264_amf")
+        self.assertEqual(calls, ["h264_qsv", "h264_qsv",
+                                 "h264_nvenc", "h264_nvenc", "h264_amf"])
+
+
+class ProbeAndMeasureTest(unittest.TestCase):
+
+    def setUp(self):
+        self.adapters = [("Intel(R) Graphics", "32.0")]
+
+    # 可否判定を差し替え、速さは渡した ms をそのまま返す
+    def _run(self, gpu=(hwaccel.STATUS_OK, 2000.0), cpu=(hwaccel.STATUS_OK, 5000.0),
+             encoder="h264_qsv", progress_cb=None, cancel_cb=None):
+        self.measured = []
+
+        def _prober(_exe, name, _options):
+            return name == encoder, ""
+
+        def _measurer(_exe, name, _options=(), limit_ms=None, cancel_cb=None):
+            self.measured.append((name, limit_ms))
+            status, elapsed = cpu if name == hwaccel.CPU_ENCODER else gpu
+            return status, elapsed, 100.0
+
+        return hwaccel.probe_and_measure(
+            "ffmpeg.exe", self.adapters, "1.0",
+            quality_resolver=lambda name: ["-q", name],
+            cpu_quality_options=["-crf", "20"],
+            prober=_prober, measurer=_measurer,
+            progress_cb=progress_cb, cancel_cb=cancel_cb)
+
+    # GPU のほうが速い → GPU を使う
+    def test_gpu_wins(self):
+        result = self._run(gpu=(hwaccel.STATUS_OK, 2000.0), cpu=(hwaccel.STATUS_OK, 5000.0))
+        self.assertEqual(result["encoder"], "h264_qsv")
+        self.assertTrue(result["measured"])
+        self.assertEqual((result["gpu_ms"], result["cpu_ms"]), (2000, 5000))
+
+    # CPU のほうが速い → GPU を使わない (従来どおりの書き出し)
+    def test_cpu_wins(self):
+        result = self._run(gpu=(hwaccel.STATUS_OK, 5000.0), cpu=(hwaccel.STATUS_OK, 2000.0))
+        self.assertEqual(result["encoder"], "")
+        self.assertTrue(result["measured"])
+        self.assertEqual((result["gpu_ms"], result["cpu_ms"]), (5000, 2000))
+
+    # CPU 側は GPU の実効所要で打ち切る → GPU を採る
+    def test_cpu_is_cut_off(self):
+        result = self._run(gpu=(hwaccel.STATUS_OK, 2000.0),
+                           cpu=(hwaccel.STATUS_LIMIT, 2000.0))
+        self.assertEqual(result["encoder"], "h264_qsv")
+        self.assertEqual(self.measured, [("h264_qsv", None), ("libx264", 2000.0)])
+
+    # 使える GPU が無ければ速さは測らない
+    def test_no_encoder_skips_measurement(self):
+        result = self._run(encoder="")
+        self.assertEqual(result["encoder"], "")
+        self.assertTrue(result["measured"])
+        self.assertEqual(self.measured, [])
+
+    # 6 フレームは通ったのに本番で落ちた → CPU で書き出す
+    def test_failed_gpu_measurement_falls_back(self):
+        result = self._run(gpu=(hwaccel.STATUS_ERROR, 0.0))
+        self.assertEqual(result["encoder"], "")
+        self.assertTrue(result["measured"])
+        self.assertEqual(len(self.measured), 1)              # CPU 側は測らない
+
+    # CPU 側が測れないのは想定外。GPU は通っているので GPU を採る
+    def test_failed_cpu_measurement_keeps_gpu(self):
+        result = self._run(cpu=(hwaccel.STATUS_TIMEOUT, 0.0))
+        self.assertEqual(result["encoder"], "h264_qsv")
+
+    # 中止したら結果を書かない (未判定のまま残す / §4)
+    def test_cancel_returns_none(self):
+        self.assertIsNone(self._run(gpu=(hwaccel.STATUS_CANCELLED, 0.0)))
+        self.assertIsNone(self._run(cpu=(hwaccel.STATUS_CANCELLED, 0.0)))
+        self.assertIsNone(self._run(cancel_cb=lambda: True))  # 可否判定の直後に押した
+
+    # 画面へ 4 段階を知らせる (文言は画面側が持つ)
+    def test_progress_steps(self):
+        steps = []
+        self._run(progress_cb=lambda step, index, total: steps.append((step, index, total)))
+        self.assertEqual(steps, [
+            (hwaccel.STEP_PROBE, 1, 4),
+            (hwaccel.STEP_GPU, 2, 4),
+            (hwaccel.STEP_CPU, 3, 4),
+            (hwaccel.STEP_SUMMARY, 4, 4),
+        ])
+
+    # 進捗の通知で例外が出ても判定は続ける
+    def test_progress_failure_does_not_stop(self):
+        def _raise(*_args):
+            raise RuntimeError("画面が閉じられた")
+
+        result = self._run(progress_cb=_raise)
+        self.assertEqual(result["encoder"], "h264_qsv")
 
 
 if __name__ == "__main__":
