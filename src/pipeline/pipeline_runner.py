@@ -49,7 +49,9 @@ def _reserve(points, context):
 def _log_export(context, settings, started_at, success, cancelled=False, error=None):
     telemetry.export_finished(
         context.project_id, success, (time.monotonic() - started_at) * 1000.0,
-        settings=settings, output_profile=context.output_profile, cancelled=cancelled)
+        settings=settings, output_profile=context.output_profile, cancelled=cancelled,
+        # 実際に使ったエンコーダを載せる (ver16 resolve §10)
+        codec=ffmpeg_runner.hardware_encoder(settings.get("ffmpeg", {})))
     if error is not None:
         telemetry.report_error("pipeline_runner", error)
 

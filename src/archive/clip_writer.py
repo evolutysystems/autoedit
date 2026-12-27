@@ -1128,7 +1128,10 @@ def write_clips(input_path, settings, clips, progress_cb=None, result_callback=N
 def _log_export(project_id, settings, started_at, success, cancelled=False, error=None):
     telemetry.export_finished(
         project_id, success, (time.monotonic() - started_at) * 1000.0,
-        settings=settings, cancelled=cancelled)
+        settings=settings, cancelled=cancelled,
+        # 実際に使ったエンコーダを載せる (ver16 resolve §10)。
+        # CPU のままなら "" が返り、telemetry 側が ffmpeg.video_codec へ落とす。
+        codec=ffmpeg_runner.hardware_encoder(settings.get("ffmpeg", {})))
     if error is not None:
         telemetry.report_error("clip_writer", error)
 

@@ -251,7 +251,9 @@ def run_from_archive_project(project_path, settings, progress_cb=None,
 def _log_export(project_id, settings, started_at, success, cancelled=False, error=None):
     telemetry.export_finished(
         project_id, success, (time.monotonic() - started_at) * 1000.0,
-        settings=settings, cancelled=cancelled)
+        settings=settings, cancelled=cancelled,
+        # 実際に使ったエンコーダを載せる (ver16 resolve §10)
+        codec=ffmpeg_runner.hardware_encoder(settings.get("ffmpeg", {})))
     if error is not None:
         telemetry.report_error("project_resume", error)
 
