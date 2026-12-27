@@ -380,10 +380,11 @@
         </p>
       </div>
 
+      <!-- W5 だけ「スキップ」を出さない (2026-12-27 の判断)。
+           「あとで測る」が実質それを兼ねるため -->
       <div class="wz-foot">
         <button type="button" class="btn">戻る</button>
         <div class="spacer"></div>
-        <button type="button" class="btn">スキップ</button>
         <button type="button" class="btn">あとで測る</button>
         <button type="button" class="btn btn--primary">測って始める</button>
       </div>
@@ -397,15 +398,14 @@
     「測って始める」で<a href="settings_window.html">モーダル (設定画面のページ下段)</a> を出して測り、
     終わったら <code>_finish()</code> へ。「あとで測る」は測らずに <code>_finish()</code>
     (未判定のまま始まり、最初の書き出しで可否だけの軽い自動判定が走る)。<br>
-    既定の「はじめる」を「測って始める」へ差し替えるか、ボタンを 1 つ足すかは<strong>見た目の判断</strong>
-    のため、このページで確認する (resolve2 §9.2)。ページでは 2 つ足した形を描いた。<br>
-    <strong>論点</strong>: この形だと右側に「スキップ」「あとで測る」「測って始める」の 3 つが並ぶ。
-    利用者から見ると<strong>「スキップ」と「あとで測る」は同じこと</strong>に見える
+    <strong>W5 だけ「スキップ」を出さない</strong> (2026-12-27 の判断)。
+    3 つ並べると「スキップ」と「あとで測る」が利用者には同じに見えるため
     (違いは <code>tutorial.state.skipped</code> を立てるかどうかだけ)。
-    W5 だけ「スキップ」を出さない、あるいは「あとで測る」を置かず「はじめる」の 1 つにして
-    測るかどうかはチェックボックスで選ばせる、といった形もありうる。<br>
-    「スキップ」は既存どおり効く。リリース後は全利用者にチュートリアルを一度見せる決まり (ver15 Q3)
-    のため、<strong>更新した既存利用者も W5 を一度通る</strong> (resolve2 §9.4)。
+    最終ページまで来た人はウィザードを読み終えているので、<strong>「あとで測る」は
+    スキップではなく完了として扱う</strong> (<code>_finish()</code> を通り、
+    <code>skipped</code> は立てない)。W1〜W4 の「スキップ」は従来どおり。<br>
+    リリース後は全利用者にチュートリアルを一度見せる決まり (ver15 Q3) のため、
+    <strong>更新した既存利用者も W5 を一度通る</strong> (resolve2 §9.4)。
   </p>
 
   <p class="caption">
