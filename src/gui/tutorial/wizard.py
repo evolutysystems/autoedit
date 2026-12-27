@@ -224,20 +224,19 @@ class TutorialWizard(QDialog):
     def _build_welcome_page(self):
         page, layout = self._make_page(tr("Stretheus へようこそ"))
         layout.addWidget(self._paragraph(tr(
-            "配信のアーカイブから、フルテロップ入りの切り抜き動画を作るアプリです。\n"
-            "無音カット・文字起こし・テロップの焼き込み・前後の結合までを通しで行います。")))
+            "配信のアーカイブから、フルテロップ入りの切り抜き動画を作るアプリです。")))
         layout.addWidget(self._paragraph(tr(
-            "これから 3 分ほどで、最初に決めておく設定と 2 つの使い方をひとめぐりします。")))
+            "最初に必要な設定と、使い方を学んでいきましょう")))
         layout.addStretch(1)
         layout.addWidget(self._paragraph(tr(
-            "いつでも右下の「スキップ」で終われます。\n"
-            "あとからやり直すときは、メイン画面右上の歯車 → 設定 → チュートリアル から開けます。"),
+            "いつでも右下の「スキップ」で終了することができます。\n"
+            "あとからやり直す場合は、メイン画面右上の歯車 → 設定 → チュートリアル から開けます。"),
             note=True))
         return page
 
     # W2 ログイン
     def _build_login_page(self):
-        page, layout = self._make_page(tr("ログイン (しなくても使えます)"))
+        page, layout = self._make_page(tr("ログイン"))
         layout.addWidget(self._paragraph(tr(
             "ログインすると、ポイントを端末をまたいで使えます。\n"
             "サブスクリプションに加入している場合も、ログインで反映されます。")))
@@ -255,7 +254,7 @@ class TutorialWizard(QDialog):
         # 使えると分かるまでは出さない (既存の subscription_window と同じ / §6.2)
         self.google_button.setVisible(False)
         buttons.addWidget(self.google_button)
-        self.later_button = QPushButton(tr("あとで (ログインしない)"))
+        self.later_button = QPushButton(tr("あとで"))
         self.later_button.setAutoDefault(False)
         self.later_button.clicked.connect(self._on_next)
         buttons.addWidget(self.later_button)
@@ -269,10 +268,8 @@ class TutorialWizard(QDialog):
 
         layout.addStretch(1)
         layout.addWidget(self._paragraph(tr(
-            "ログインしなくても編集と書き出しはできます。"
-            "そのあいだはこの端末ぶんのポイントを使います。\n"
-            "残高が足りないときは透かし入りの出力になり、書き出す前に確認が出ます。\n"
-            "あとからログインする場所: メイン画面右上、または設定 → アカウント。"), note=True))
+            "ログインしなくても編集と書き出しはできます。その場合は出力分のポイントを使います。\n"
+            "残高が足りないときは動画に透かしが入り、書き出す前に確認が出ます。"), note=True))
         return page
 
     # W3 保存先
@@ -281,14 +278,13 @@ class TutorialWizard(QDialog):
 
         self.project_row = _PathRow(
             self, tr("プロジェクト保存先"),
-            tr("編集の途中を保存する場所。ここに入れたものが「続きから」の一覧に出ます。"))
+            tr("編集途中のプロジェクトを保存する場所。「続きから」の一覧にでるのはこのフォルダからです。"))
         self.output_row = _PathRow(
             self, tr("動画の出力先"),
-            tr("書き出した動画の置き場。インストールのときに選んだ場所が入っています。"))
+            tr("完成した動画の置き場所です。"))
         self.work_row = _PathRow(
             self, tr("一時保存先 (作業フォルダ)"),
-            tr("処理中の中間ファイルの置き場。素材 2〜3 本分の空きが要るため、"
-               "システムドライブが狭いときは別ドライブを指定できます。空欄のままでも進めます。"),
+            tr("処理中の中間ファイルの置き場。空欄のままでも進めます。"),
             placeholder=tr("(空欄 = Windows の一時フォルダ)"))
         for row in (self.project_row, self.output_row, self.work_row):
             layout.addLayout(row.build(self))
@@ -308,10 +304,8 @@ class TutorialWizard(QDialog):
         layout.addStretch(1)
         # archive_work は保存先のどれとも別物である (§0.3 / 利用者の疑問への答え)
         layout.addWidget(self._paragraph(tr(
-            "取得した配信 (VOD) は上のどれとも別で、"
-            "%LOCALAPPDATA%\\Stretheus\\archive_work に置かれます。\n"
-            "1 本 10〜25 GB になるため、不要になったら「アーカイブ切り抜き用」タブの"
-            "「取得データを削除」から回収してください。"), note=True))
+            "取得した配信 (VOD) は上のどれとも別で、%LOCALAPPDATA%\\Stretheus\\archive_work に置かれます。\n"
+            "1 本 10〜25 GB になるため、不要になったら「アーカイブ切り抜き用」タブの「取得データを削除」から削除してください。"), note=True))
         return page
 
     # W4 2 つの用途
@@ -324,22 +318,19 @@ class TutorialWizard(QDialog):
         cards.setSpacing(10)
         cards.addWidget(self._make_card(
             tr("クリップ用"),
-            tr("手元の動画 1 本を仕上げます。\n"
-               "すでに切り抜いた動画や、録画した 1 本にテロップを付けたいときはこちら。"),
-            tr("動画を落とす → 実行 → カット閾値の確認 → 文字起こし → "
-               "Timeline 編集 → 書き出し")))
+            tr("ローカルにある動画 1 本を仕上げます。\n"
+               "既に切り抜いた動画や、録画した 1 本にテロップを付けたいときはこちら。"),
+            tr("実行 → カット閾値の確認 → 文字起こし → Timeline 編集 → 書き出し")))
         cards.addWidget(self._make_card(
             tr("アーカイブ切り抜き用"),
             tr("長い配信から盛り上がった区間を探して切り抜きます。\n"
-               "Twitch の自分の VOD をそのまま取り込めます。"),
-            tr("VOD か動画を選ぶ → 採点開始 → 候補 (既定 10 本) → "
-               "切り抜き編集 → クリップごと + まとめて 1 本")))
+               "Twitch の自分のアーカイブURLをそのまま取り込めます。"),
+            tr("URLか動画を選ぶ → 採点開始 → 候補 (既定 10 本) → 切り抜き編集 → クリップごと + まとめて 1 本")))
         layout.addLayout(cards)
 
         layout.addStretch(1)
         layout.addWidget(self._paragraph(tr(
-            "つづいて、実際の画面の上で使い方を案内します "
-            "(クリップ用 → アーカイブ用 → 設定画面)。"), note=True))
+            "続いて、実際の画面の上で使い方を案内します。"), note=True))
         return page
 
     # W4 のカード 1 枚

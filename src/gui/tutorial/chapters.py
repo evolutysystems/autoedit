@@ -128,7 +128,7 @@ _CLIP_STEPS = (
         keys=("clip.drop_area",),
         title=lambda: tr("動画をここへ落とす"),
         body=lambda: tr(
-            "編集したい動画をこの枠へドラッグ＆ドロップします。"
+            "編集したい動画をこの枠へドラッグ＆ドロップします。\n"
             "「参照...」から選ぶこともできます。\n"
             "対応形式: [.mp4] [.mov] [.avi] [.mkv] [.flv] [.wmv]"),
     ),
@@ -136,16 +136,14 @@ _CLIP_STEPS = (
         keys=("clip.run_button",),
         title=lambda: tr("実行する"),
         body=lambda: tr(
-            "押すと、音量解析 → カット閾値の確認 → 無音カット → 文字起こし → "
-            "Timeline 編集画面 の順に進みます。\n"
-            "ここでは押さなくて大丈夫です。"),
+            "押すと、処理が実行され、Timeline 編集画面 の順に進みます。"),
     ),
     Step(
         keys=("clip.progress_bar", "clip.status_label"),
-        title=lambda: tr("進み具合はここ"),
+        title=lambda: tr("進捗バー"),
         body=lambda: tr(
             "今どの工程なのかと、その進み具合が出ます。\n"
-            "進捗が止まって見えても、クルクル回っているあいだは動いています。"
+            "進捗が止まって見えても、クルクル回っているあいだは動いています。\n"
             "長い動画の文字起こしには時間がかかります。"),
     ),
     Step(
@@ -213,8 +211,7 @@ _ARCHIVE_STEPS = (
         keys=("archive.analyze_button",),
         title=lambda: tr("採点を始める"),
         body=lambda: tr(
-            "押すと、VOD の取得 → 採点 → 文字起こし の順に進み、"
-            "終わると切り抜き編集画面が開きます。\n"
+            "押すと、VOD の取得 → 採点 → 文字起こし の順に進み、終わるとTimeline画面が開きます。\n"
             "長い配信では時間がかかります。ここでは押さなくて大丈夫です。"),
     ),
     Step(
@@ -222,7 +219,7 @@ _ARCHIVE_STEPS = (
         title=lambda: tr("取得データの片付け"),
         body=lambda: tr(
             "取り込んだ配信は 1 本で 10〜25 GB になります。\n"
-            "使い終わったら、ここから消して空きを取り戻せます。"),
+            "使い終わったら、ここから消して容量を確保しましょう。"),
     ),
     Step(
         keys=("archive.resume_row",),
@@ -264,7 +261,7 @@ _SETTINGS_STEPS = (
     Step(
         keys=("settings.tab_bar",),
         wait=True,
-        title=lambda: tr("設定の地図"),
+        title=lambda: tr("設定メニュー"),
         body=lambda: tr(
             "一般は保存先と出力、字幕はテロップの見た目、縦動画・アーカイブ・ぼかしは"
             "それぞれの機能、アカウントはログインとポイントです。\n"
@@ -291,7 +288,7 @@ _SETTINGS_STEPS = (
         keys=("settings.subtitle.font_add", "settings.subtitle.font_combo"),
         title=lambda: tr("フォントを足す"),
         body=lambda: tr(
-            "手元のフォント ([.ttf] [.otf] [.ttc]) を取り込んで、一覧から選べるようにします。\n"
+            "手元のフォント ([.ttf] [.otf] [.ttc]) を取り込んで使用することができます。\n"
             "取り込んだフォントは書き出しにもそのまま使われます。"),
     ),
     Step(
