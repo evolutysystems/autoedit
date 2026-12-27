@@ -252,9 +252,9 @@ DEFAULT_SETTINGS = {
     "general": {
         "video_directory": "",
         "opening_video": "",
-        "opening_enabled": True,
+        "opening_enabled": False,
         "ending_video": "",
-        "ending_enabled": True,
+        "ending_enabled": False,
         "output_directory": "",
         # 起動時の自動更新チェック ON/OFF (request_autoupdate.md §7)
         "auto_update_check": True,
@@ -271,9 +271,9 @@ DEFAULT_SETTINGS = {
     },
     "subtitle": {
         "language": "ja",
-        "own_subtitle_color": "",
+        "own_subtitle_color": "#ED0004",
         # テロップ役割別カラー (own_subtitle_color=配信者カラー / sub=サブ / comment=コメント)
-        "sub_subtitle_color": "#FFF100",
+        "sub_subtitle_color": "#2ABCFF",
         "comment_subtitle_color": "#FFFFFF",
         # コメント役割のテロップ先頭に付与するラベル (空文字で無効。焼き込み時のみ付与)
         # ver3 resolve11 C3: アイコン表示へ置き換えたため既定は空文字 (旧値は起動時に移行する)
@@ -282,12 +282,12 @@ DEFAULT_SETTINGS = {
         "review_enabled": True,
         "review_on_empty_skip": True,
         "speech_gate_enabled": True,
-        "speech_threshold_db": -16,
-        "speech_min_duration_sec": 0.2,
+        "speech_threshold_db": -20,
+        "speech_min_duration_sec": 1.0,
         "speech_gate_mode": "trim",
-        "speech_pad_sec": 0.1,
+        "speech_pad_sec": 0.0,
         "font_family": "Yu Gothic UI",
-        "font_size": 48,
+        "font_size": 100,
         # 追加フォント格納ディレクトリ (resolve16 §4.5)。SETTINGS_DIR 相対で解決する。
         # 既定 "fonts" = settings/fonts。全実行で共有する。
         "custom_fonts_dir": "fonts",
@@ -298,15 +298,15 @@ DEFAULT_SETTINGS = {
         "font_file_dirs": [],
         # 改行設定 (request11): BudouX による文節改行を既定とし、下限〜上限で折り返す
         "wrap_engine": "budoux",
-        "min_line_length": 15,
+        "min_line_length": 5,
         "max_line_length": 20,
         # アウトライン色 (配信者=outline_color / sub / comment)。ASS 形式 &HAABBGGRR。
-        "outline_color": "&H00000000",
-        "sub_outline_color": "&H00000000",
+        "outline_color": "&H00FFFFFF",
+        "sub_outline_color": "&H00FFFFFF",
         "comment_outline_color": "&H00000000",
-        "outline_width": 3,
+        "outline_width": 10,
         "back_color": "&H64000000",
-        "bold": False,
+        "bold": True,
         "italic": False,
         "underline": False,
         "strikeout": False,
@@ -580,7 +580,7 @@ DEFAULT_SETTINGS = {
         #   "physical"    = 従来どおり動画を実際にカットする
         # timeline.enabled=false のときは値に関わらず physical として扱う。
         "mode": "edit_points",
-        "noise_threshold_db": -30,
+        "noise_threshold_db": -27,
         "min_silence_duration_sec": 0.6,
         "fade_enabled": False,
         "fade_duration_sec": 0.05,
@@ -605,14 +605,14 @@ DEFAULT_SETTINGS = {
         # (error 20261102 R3)。詳細は _migrate_volume_metric を参照。
         "metric_migrated": False,
         "cut_min_silence_sec": 0.6,
-        "last_cut_db": -28,
+        "last_cut_db": -18,
     },
     # ラウドネス正規化 (resolve22) — YouTube 向けに音声レベルを揃える先頭工程。
     # UI には項目を出さず setting.json で管理する (§10-6)。
     "loudness": {
         "enabled": True,          # 正規化 ON/OFF (false で従来挙動)
         "target_i": -14.0,        # Integrated 目標 (LUFS) = YouTube 推奨
-        "target_tp": -1.0,        # True Peak 目標 (dBTP)
+        "target_tp": -1.5,        # True Peak 目標 (dBTP)
         "target_lra": 11.0,       # Loudness Range 目標 (LU)
         "two_pass": True,         # true=2パス測定+線形適用 (精度優先) / false=1パス dynamic
         "audio_bitrate": "192k",  # 適用パスの音声ビットレート (中間ファイル用)
@@ -1213,11 +1213,16 @@ DEFAULT_SETTINGS = {
         # 空文字のときは preset / crf をそのまま使う = 従来と完全に同一。
         "intermediate_preset": "",
         "intermediate_crf": "",
+        # FFmpeg が無進捗のまま何秒経ったら打ち切るか (0 以下で監視しない)。
+        # ffmpeg_runner.get_progress_timeout_sec が読む。既定を 0 にすると
+        # 固まった FFmpeg をいつまでも待つため、配布と同じ 600 秒を既定とする。
+        "progress_timeout_sec": 600,
         # 設定画面の「画質と速度」3 択 (resolve3 R11)。
         #   "speed" / "standard" / "quality" は保存時に preset/crf 等へ展開する。
         #   "custom" は展開せず現在値を保つ (setting.json を手で書いた値を壊さない)。
-        # 新規インストールの既定は "standard"、既存利用者は "custom" のままになる。
-        "quality_profile": "standard",
+        # 新規インストールも含めて既定は "custom"。v1.8.9 までの配布物が
+        # ずっと "custom" だったため、それを正として揃えてある (2026-12-27)。
+        "quality_profile": "custom",
         # ハードウェア (GPU) エンコードの使い方 (ver16 resolve §4)。
         #   "auto" : 最初の書き出しの前に 1 回だけ判定し、使えるなら使う (既定 / Q5)
         #   "off"  : 判定もせず、従来どおり video_codec (libx264) で書き出す
@@ -1293,7 +1298,7 @@ DEFAULT_SETTINGS = {
         "font_size": 90,
         "min_line_length": 10,
         "max_line_length": 15,
-        "alignment": 2,
+        "alignment": 5,
         "margin_l": 40,
         "margin_r": 40,
         "margin_v": 320,
@@ -1539,21 +1544,21 @@ DEFAULT_SETTINGS = {
             # イントロは元 VOD から直接切り出すため従来は正規化を通らず、
             # 本編 (-14 LUFS) より数 dB 大きいまま流れていた。
             "match_body_level": True,
-            "buffer_sec": 1.5,          # 開始前に戻すバッファ秒数 (要望: 1.5)
+            "buffer_sec": 3.0,          # 開始前に戻すバッファ秒数 (当初の要望 1.5 → 実運用で 3.0)
             "blur_sigma": 18,           # 画面全体ブラーの強さ (gblur sigma)
             "margin_top_px": 300,       # 黒帯の上余白 (要望: 300)
             "margin_bottom_px": 300,    # 黒帯の下余白 (要望: 300)
             "box_color": "black",       # 黒色要素の色
             "box_opacity": 1.0,         # 黒色要素の不透明度 (1.0=完全不透明)
-            "title_font_family": "",    # 中央テーマのフォント (空=subtitle.font_family)
+            "title_font_family": "Arial Black",    # 中央テーマのフォント (空=subtitle.font_family)
             "title_font_size": 112,     # 中央テーマの文字サイズ (1080p 目安)
             "title_color": "#FFFFFF",   # 中央テーマの文字色
             "tag_font_family": "",      # 左上タグのフォント (空=subtitle.font_family)
-            "tag_font_size": 40,        # 左上タグの文字サイズ
+            "tag_font_size": 60,        # 左上タグの文字サイズ
             "tag_color": "#FFFFFF",     # 左上タグの文字色
-            "tag_bg_opacity": 0.45,     # 左上タグ背景の不透明度 (可読性用・0で無効)
+            "tag_bg_opacity": 0.8,     # 左上タグ背景の不透明度 (可読性用・0で無効)
             "tag_margin_l": 40,         # 左上タグの左マージン
-            "tag_margin_v": 30,         # 左上タグの上マージン
+            "tag_margin_v": 20,         # 左上タグの上マージン
             "mute_intro": False,        # イントロ 1.5 秒の音声を無音化するか
         },
     },
@@ -1674,7 +1679,7 @@ DEFAULT_SETTINGS = {
     # 設定画面に出すのは「使うかどうか」と見え方だけで、モデルやしきい値は出さない。
     "blur": {
         # 機能の有効化。false のとき追従もボタン表示も一切行わない
-        "enabled": False,
+        "enabled": True,
         # ぼかしの編集 UI (Timeline 編集画面の「ぼかし...」ボタンと右クリックの項目) を
         # 出すか。false でも enabled が true なら焼き込みはそのまま走る。
         # 「まだ利用者に触らせない」ために既定は false とし、設定画面にも出さない。

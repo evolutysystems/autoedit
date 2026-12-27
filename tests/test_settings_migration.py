@@ -385,16 +385,11 @@ class ProxyBlackoutMigrationTest(unittest.TestCase):
         self.assertFalse(sw._migrate_preview_proxy_mode({"timeline": {}}))
         self.assertFalse(sw._migrate_preview_proxy_mode({}))
 
-    # 配布 setting.json も "off" であること (新規インストールと既存で揃える)
-    def test_shipped_settings_is_off(self):
-        import json
-        with io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                  "src", "settings", "setting.json"),
-                     encoding="utf-8-sig") as handle:
-            shipped = json.load(handle)
+    # 新規インストールも "off" であること。
+    # 同梱する setting.json は DEFAULT_SETTINGS から作る (main_window.spec)。
+    def test_default_is_off(self):
         self.assertEqual(
-            shipped["timeline"]["preview"]["proxy"]["mode"], "off",
-            "配布 setting.json の proxy.mode が DEFAULT_SETTINGS と揃っていません")
+            sw.DEFAULT_SETTINGS["timeline"]["preview"]["proxy"]["mode"], "off")
 
 
 # 音量解析の代表値 metric の移行 (error 20261102 R3)
@@ -454,16 +449,64 @@ class VolumeMetricMigrationTest(unittest.TestCase):
         self.assertFalse(sw._migrate_volume_metric({}))
         self.assertFalse(sw._migrate_volume_metric({"volume_analysis": None}))
 
-    # 配布 setting.json も "percentile" であること (新規インストールと既存で揃える)
-    def test_shipped_settings_is_percentile(self):
-        import json
-        with io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                  "src", "settings", "setting.json"),
-                     encoding="utf-8-sig") as handle:
-            shipped = json.load(handle)
+    # 新規インストールも "percentile" であること。
+    # 同梱する setting.json は DEFAULT_SETTINGS から作る (main_window.spec)。
+    def test_default_is_percentile(self):
+        self.assertEqual(sw.DEFAULT_SETTINGS["volume_analysis"]["metric"], "percentile")
+
+
+# 配布物に同梱する setting.json の出どころ (2026-12-27)
+#
+# 背景: v1.8.9 までは開発端末の src/settings/setting.json を読んで同梱していたため、
+#   開発端末のウィンドウ位置・分割位置・移行済みフラグ・自動保存 0 秒が
+#   全利用者へ渡っていた。入力を DEFAULT_SETTINGS だけにして再発を止める。
+
+
+class ShippedSettingsSourceTest(unittest.TestCase):
+
+    def _spec(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "src", "main_window.spec")
+        with io.open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    # spec が開発端末の setting.json を読まないこと
+    def test_spec_does_not_read_the_working_settings(self):
+        self.assertNotIn("'settings/setting.json'", self._spec())
+        self.assertNotIn('"settings/setting.json"', self._spec())
+
+    # 同梱ファイルは DEFAULT_SETTINGS から作ること
+    def test_spec_builds_from_defaults(self):
+        spec = self._spec()
+        self.assertIn("DEFAULT_SETTINGS", spec)
+        self.assertIn("_build_shipped_settings()", spec)
+
+    # 同梱される既定にローカルの絶対パスが混ざらないこと (security.md F5)。
+    # spec 側でも検査してビルドを止めるが、テストで先に気づけるようにする。
+    def test_defaults_have_no_local_paths(self):
+        import re
+        pattern = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+        found = []
+
+        def walk(node, path="$"):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    walk(value, f"{path}.{key}")
+            elif isinstance(node, list):
+                for index, value in enumerate(node):
+                    walk(value, f"{path}[{index}]")
+            elif isinstance(node, str) and pattern.match(node):
+                found.append(f"{path} = {node}")
+
+        walk(sw.DEFAULT_SETTINGS)
+        self.assertEqual(found, [])
+
+    # 接続先と認証情報を含まないこと (sec2 N1 / security.md F5)
+    def test_defaults_have_no_secrets(self):
+        self.assertEqual(sw.DEFAULT_SETTINGS["api"]["base_url"], "")
         self.assertEqual(
-            shipped["volume_analysis"]["metric"], "percentile",
-            "配布 setting.json の volume_analysis.metric が DEFAULT_SETTINGS と揃っていません")
+            sw.DEFAULT_SETTINGS.get("archive", {}).get("auth", {}).get("client_secret", ""), "")
 
 
 if __name__ == "__main__":
@@ -522,7 +565,10 @@ class BlurSettingsTest(unittest.TestCase):
         data.pop("blur", None)
         merged = sw._merge_with_defaults(data)
         self.assertIn("blur", merged)
-        self.assertFalse(merged["blur"]["enabled"])        # 既定は無効 (R9)
+        # 既定は有効。R9 の当初案は「無効」だったが、配布物は v1.8.0 ころから
+        # ずっと有効で配られており (開発端末の setting.json を同梱していたため)、
+        # 2026-12-27 にそれを正として DEFAULT_SETTINGS へ揃えた。
+        self.assertTrue(merged["blur"]["enabled"])
         self.assertEqual(merged["blur"]["model"]["detector_input"], 416)
 
     # 入れ子 (model / track / render / editor) の欠落キーも補われること
@@ -713,28 +759,15 @@ class HardwareEncodeSettingsTest(unittest.TestCase):
         self.assertEqual(measure["duration_sec"], 20)            # 利用者の値
         self.assertEqual(measure["size"], "1920x1080")           # 足りない分は既定
 
-    # 配布物のサニタイズが新キーも既定へ戻すこと (resolve2 §6)
+    # 配布物に判定結果が載らないこと (resolve2 §6)
     #
-    # main_window.spec は PyInstaller を import するため読み込めない。
-    # _RESET_STATE_PATHS の定義だけを構文解析で取り出して突き合わせる。
-    def test_spec_resets_measure_keys(self):
-        import ast
-        path = os.path.join(
-            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-            "src", "main_window.spec")
-        with io.open(path, encoding="utf-8") as handle:
-            tree = ast.parse(handle.read())
-        reset = None
-        for node in tree.body:
-            if (isinstance(node, ast.Assign)
-                    and getattr(node.targets[0], "id", "") == "_RESET_STATE_PATHS"):
-                reset = ast.literal_eval(node.value)
-        self.assertIsNotNone(reset, "_RESET_STATE_PATHS が見つかりません")
-        defaults = dict((tuple(keys), value) for keys, value in reset)
-        probe_default = defaults[("ffmpeg", "hardware_probe")]
-        # 既定へ戻す形が DEFAULT_SETTINGS と一致すること (キーを足したら両方直す)
-        self.assertEqual(probe_default,
-                         sw.DEFAULT_SETTINGS["ffmpeg"]["hardware_probe"])
+    # 同梱する setting.json は DEFAULT_SETTINGS から作るため
+    # (main_window.spec / 2026-12-27)、既定が未判定であれば配布物も未判定になる。
+    def test_default_probe_is_unmeasured(self):
+        probe = sw.DEFAULT_SETTINGS["ffmpeg"]["hardware_probe"]
+        self.assertEqual(probe, {"fingerprint": "", "encoder": "", "checked_at": "",
+                                 "failures": 0, "measured": False,
+                                 "gpu_ms": 0, "cpu_ms": 0})
 
     # 設定画面が settings を丸ごと保存しても判定結果が巻き戻らない (§2.4)
     def test_probe_is_kept_from_file(self):

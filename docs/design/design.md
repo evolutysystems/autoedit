@@ -518,6 +518,9 @@ Timeline
   `settings_window.DEFAULT_SETTINGS`** であり、`setting.json` だけに書いた新キーは
   `load_settings → save_settings` で消える。新しい設定を足すときは必ず両方を直す。
 * `load_settings(persist_new_keys=True)` が起動時に欠落キーを既定で補完し、一度だけ書き戻す。
+* **配布物に同梱する `setting.json` は `DEFAULT_SETTINGS` から生成する** (`main_window.spec` /
+  2026-12-27)。開発端末の `src/settings/setting.json` はビルドの入力にならないため、
+  そこを書き換えても利用者へは届かない。**配りたい既定は DEFAULT_SETTINGS へ書く。**
 * **実行時にだけ決まる値は保存しない。** 出力キャンバスの解決値
   (`ffmpeg.output_width/height/output_fps` の上書きと `output_reference_height`) は
   `apply_canvas_to_settings` が実行用コピーへ書くもので、`save_settings` が

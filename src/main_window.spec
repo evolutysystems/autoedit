@@ -14,51 +14,32 @@
 # 同梱 FFmpeg に既に入っており、必要な DLL はいずれも利用者の GPU ドライバ同梱である
 # (nvcuda.dll は CUDA Toolkit ではなくドライバ側)。**同梱物は 1 つも増えない。**
 
-import copy
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 from glob import glob
 
 from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 
-# 同梱する初期設定から開発端末のローカルパスを落とす (security.md F5)。
+# 同梱する初期設定は DEFAULT_SETTINGS から作る (2026-12-27)。
 #
-# settings/setting.json は **開発端末で実際に使っている設定ファイル**で、
-# アプリが起動のたびに書き戻す。そのまま datas へ入れると
-# `D:/develop/autoedit/input` のような開発者のディレクトリ構成が
-# 配布物 (_internal/src/settings/setting.json) に載って全利用者へ渡る。
-# 利用者側にも存在しないパスなので、設定として役に立つこともない。
+# もとは開発端末の settings/setting.json を読み、危ないキーだけ空へ戻した
+# 複製を同梱していた。しかし「空へ戻すキー」を数え上げる方式では取りこぼしが出る。
+# 実際 v1.8.9 までの配布物には、開発端末のウィンドウ位置・分割位置・
+# 移行済みフラグ・自動保存 0 秒がそのまま載っていた (どれも絶対パスを含まないため、
+# 下の絶対パス検査にも引っかからなかった)。
 #
-# そこでビルドのたびに該当キーを空へ戻した**複製**を作り、それを同梱する。
-# 空 = settings_window.DEFAULT_SETTINGS と同じ状態で、
-# インストーラが output_directory を利用者の選択で上書きする (installer/AutoEdit.iss §6.2)。
-_BLANKED_GENERAL_KEYS = ('video_directory', 'opening_video', 'ending_video', 'output_directory')
-
-# 「編集の続き」の履歴も一覧ごと空へ戻す (security.md F5)。
-# 既定は空 (settings_window.DEFAULT_SETTINGS) で、開発端末が開いたファイルの
-# 置き場所を配布物へ載せる意味もないため、general の 4 キーと同じ扱いにする。
-_EMPTIED_LIST_PATHS = (
-    ('timeline', 'project', 'recent'),
-    ('timeline', 'project', 'recent_archive'),
-)
-
-# 「アプリが書く状態」を既定へ戻してから同梱する (ver16 resolve §4)。
+# そこで入力を DEFAULT_SETTINGS (コードが持つ既定) だけにする。
+# **開発端末の setting.json はビルドに一切関わらない。**
+# v1.8.9 までの配布物に載っていた調整値 (テロップの大きさ・色・アウトラインなど 23 件) は
+# DEFAULT_SETTINGS へ写してあるため、利用者に届く内容は変わらない。
 #
-# パスを含まないため下の絶対パス検査には引っかからないが、開発端末の状態が
-# そのまま全利用者へ渡ると実害が出る値である。
-#   ffmpeg.hardware_probe : 開発端末の GPU 判定結果 (指紋ごと載ると、利用者の PC で
-#                           測り直されるまで的外れなエンコーダを使おうとする)
-#   ffmpeg.hardware_probe の measured / gpu_ms / cpu_ms も同じ (ver16 resolve2 §6)。
-#                           開発端末で測った所要を載せても利用者の PC では意味がなく、
-#                           「測り終えている」ことになると設定画面の表示まで食い違う。
-_RESET_STATE_PATHS = (
-    (('ffmpeg', 'hardware_probe'),
-     {'fingerprint': '', 'encoder': '', 'checked_at': '', 'failures': 0,
-      'measured': False, 'gpu_ms': 0, 'cpu_ms': 0}),
-)
+# インストーラは展開後にこのファイルの output_directory を利用者の選択で書き換える
+# (installer/AutoEdit.iss §6.2)。既定は空文字のため、キーさえ在れば書き換えられる。
 
 # ドライブレター付きの絶対パスと UNC パス
 _LOCAL_PATH_RE = re.compile(r'^(?:[A-Za-z]:[\\/]|\\\\)')
@@ -76,63 +57,49 @@ def _find_local_paths(data, path='$'):
         yield f'{path} = {data}'
 
 
-def _build_shipped_settings(source='settings/setting.json'):
-    with open(source, encoding='utf-8-sig') as handle:
-        data = json.load(handle)
+# settings_window.DEFAULT_SETTINGS を JSON として受け取る。
+#
+# settings_window は PySide6 を読み込むため、PyInstaller の解析プロセスへ
+# 持ち込まず別プロセスで読み出す。
+def _load_default_settings():
+    root = os.path.dirname(os.path.abspath(globals().get('SPECPATH', os.getcwd())))
+    code = (
+        'import json, sys\n'
+        'sys.path.insert(0, %r)\n'
+        'from src.settings.settings_window import DEFAULT_SETTINGS\n'
+        'sys.stdout.write(json.dumps(DEFAULT_SETTINGS, ensure_ascii=False))\n' % root)
+    # -X utf8: 子プロセスの出力を UTF-8 にする。これが無いと Windows の
+    # 既定 (CP932) で警告が書かれ、受け取り側の UTF-8 復号が落ちる。
+    # 生バイトで受け取ってこちらで復号する。
+    done = subprocess.run([sys.executable, '-X', 'utf8', '-c', code],
+                          capture_output=True)
+    if done.returncode != 0:
+        raise SystemExit('DEFAULT_SETTINGS を読み出せませんでした:\n'
+                         + done.stderr.decode('utf-8', 'replace'))
+    return json.loads(done.stdout.decode('utf-8'))
 
-    general = data.get('general')
-    if isinstance(general, dict):
-        for key in _BLANKED_GENERAL_KEYS:
-            if general.get(key):
-                general[key] = ''
 
-    # 最近使ったプロジェクトの一覧を空へ戻す (アプリが起動のたびに書き足すため)
-    for keys in _EMPTIED_LIST_PATHS:
-        node = data
-        for key in keys[:-1]:
-            node = node.get(key) if isinstance(node, dict) else None
-            if node is None:
-                break
-        if isinstance(node, dict) and node.get(keys[-1]):
-            node[keys[-1]] = []
+def _build_shipped_settings():
+    data = _load_default_settings()
 
-    # アプリが書く状態を既定へ戻す (ver16 resolve §4)
-    for keys, default in _RESET_STATE_PATHS:
-        node = data
-        for key in keys[:-1]:
-            node = node.get(key) if isinstance(node, dict) else None
-            if node is None:
-                break
-        if isinstance(node, dict) and keys[-1] in node:
-            node[keys[-1]] = copy.deepcopy(default)
-
-    # 空へ戻すキーは既知のものだけ。上で拾えない場所 (新しい設定項目や
-    # recent/extra_dirs のような一覧) に絶対パスが残っていたら、
-    # 何を空にすべきかはここでは決められないため**ビルドを止める**。
+    # 以下は保険。DEFAULT_SETTINGS に書いてはいけない値が入ったらビルドを止める。
     leaked = sorted(_find_local_paths(data))
     if leaked:
         raise SystemExit(
-            'setting.json にローカルの絶対パスが残っています。'
-            'このファイルは配布物へそのまま同梱されるため、'
-            '該当する設定を空にしてからビルドしてください (security.md F5):\n  '
-            + '\n  '.join(leaked))
+            'DEFAULT_SETTINGS にローカルの絶対パスがあります。'
+            'この内容はそのまま配布物へ同梱されるため、空にしてからビルドしてください'
+            ' (security.md F5):\n  ' + '\n  '.join(leaked))
 
-    # API 接続先を空へ戻す (sec2 N1)。
-    #
-    # 空なら src/services/config.py の _DEFAULT_BASE_URL (現運用の環境) へ倒れる。
-    # setting.json は開発端末で日常的に書き換わるファイルのため、そのまま同梱すると
-    # **そのときの接続先が配布物へ焼き付く**。接続先は config.py の 1 行で決めたいので、
-    # ここでは必ず空へ落とす。開発端末は環境変数 STRETHEUS_API_BASE_URL で
-    # 別環境を指すため、空にしても開発時のテストには影響しない。
-    api = data.get('api')
-    if isinstance(api, dict) and api.get('base_url'):
-        api['base_url'] = ''
+    # API 接続先は空 (sec2 N1)。空なら src/services/config.py の _DEFAULT_BASE_URL へ倒れる。
+    if data.get('api', {}).get('base_url'):
+        raise SystemExit(
+            'DEFAULT_SETTINGS の api.base_url が入っています。接続先は config.py で決めるため、'
+            '空にしてからビルドしてください (sec2 N1)。')
 
     # 認証情報は配布物へ入れない (client_id は公開前提なので対象外)
-    secret = data.get('archive', {}).get('auth', {}).get('client_secret')
-    if secret:
+    if data.get('archive', {}).get('auth', {}).get('client_secret'):
         raise SystemExit(
-            'setting.json の archive.auth.client_secret が入っています。'
+            'DEFAULT_SETTINGS に archive.auth.client_secret が入っています。'
             '配布物に同梱されるため空にしてからビルドしてください (security.md F5)。')
 
     destination = os.path.join(tempfile.mkdtemp(prefix='stretheus-shipped-settings-'),
@@ -148,7 +115,7 @@ a = Analysis(
     binaries=[],                     # CUDA 同梱は廃止 (CPU 実行のため不要 / resolve8.md)
     datas=[
         # 初期設定を実行時参照先へ同梱する。開発端末のローカルパスを落とした
-        # 複製を作って入れる (上の _build_shipped_settings / security.md F5)
+        # DEFAULT_SETTINGS から作ったものを入れる (上の _build_shipped_settings)
         (_build_shipped_settings(), 'src/settings'),
         # アプリアイコンを実行時のウィンドウ/タスクバー用に同梱する。
         # main_window._resolve_app_icon_path が _internal/src/gui/app.ico を解決する。
