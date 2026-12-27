@@ -610,8 +610,8 @@ GPU の無い環境でも回るよう、`hwaccel` の実測関数をモックし
 | S1 | ~~`hwaccel` に速さの実測を足す (§1)。素材と尺を実測で確定 (Q7) / 初期化の差し引きの妥当性を確認 / 単体テスト~~ → **実装済み (2026-12-27)**。`measure()` / `probe_and_measure()` / 中止と打ち切り / 可否判定の再試行 (§1.5) / 単体テスト 15 件 |
 | S2 | ~~`hardware_probe` の新キー 3 つ (§6) と既定補完・配布サニタイズ・移行テスト。あわせて §1.3 の測定条件も `setting.json` へ出す~~ → **実装済み (2026-12-27)**。`hardware_measure` を新設し、`_RESET_STATE_PATHS` を追記。移行テスト 5 件 (配布物のサニタイズは `main_window.spec` を構文解析で突き合わせ) |
 | S3 | ~~`prepare_hardware_encode(..., force=False)` の追加 (§5) + 単体テスト。あわせて自動判定の進捗表示 (Q5) を 5 か所へ渡す~~ → **実装済み (2026-12-27)**。`force` と `progress_cb` を追加し、手動用の入口 `measure_hardware_encode()` を新設 (§5 の囲み)。5 か所へ `progress_cb` を渡し、`catalog_en` へ対訳を 1 行。単体テスト 13 件 |
-| S4 | モーダル (`gui/hwaccel_probe_dialog.py`) → 設定画面の「PC性能判定」ブロック (§3) → チュートリアル W5 (§9)。`catalog_en` の対訳と `docs/layout/*.html` への反映を同時に行う |
-| S5 | `docs/design/design.md` と `test_matrix.md` へ反映 / resolve.md の「Figma」記述と §2.2「速度は測らない」を本書の決定へ合わせる |
+| S4 | ~~モーダル (`gui/hwaccel_probe_dialog.py`) → 設定画面の「PC性能判定」ブロック (§3) → チュートリアル W5 (§9)~~ → **実装済み (2026-12-27)**。`ProbeWorker` + `QProgressDialog` (4 段の進捗と中止) / 設定画面の 2 行表示と 3 択し / W5 (`PAGE_COUNT` 4→5)。`catalog_en` へ 35 件、単体テスト 26 件 (計 2702 件) |
+| S5 | ~~`docs/design/design.md` と `test_matrix.md` へ反映 / resolve.md の「Figma」記述と §2.2「速度は測らない」を本書の決定へ合わせる~~ → **実装済み (2026-12-27)**。design.md (hwaccel の責務 / `gui/hwaccel_probe_dialog` / ウィザード 5 枚 / `hardware_measure`)、test_matrix (手動確認 11〜20 と `_write_settings_file` の約束)、resolve.md (§2.2 · §8 · §13 · S8) |
 
 > `docs/README.md:76` の ver16 行は「**設計のみ (未実装)**」のままだった
 > (S1-S5・S7 は commit `30da391` で実装済み。S9 の反映 commit `cb15d93` でも直っていない)。

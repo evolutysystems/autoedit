@@ -378,7 +378,8 @@ Timeline 編集画面 / 字幕一覧 / アーカイブ結果画面の「DaVinci 
 | `watermark_overlay` | 透かしの描画 (`watermark.*`)。入れるか否かはサーバーの応答だけで決まる |
 | `concat_processor` | OP/ED の結合 (従来フロー)。解像度/SAR を揃えてから concat |
 | `ffmpeg_runner` | コマンド組み立て・実行・ffprobe (寸法 / 尺)・同梱 FFmpeg の可用性確認・**GPU エンコーダの採否と `-crf` の読み替え・失敗時の CPU 再試行** |
-| `utils/hwaccel` | **GPU (ハードウェアエンコーダ) が使えるかの判定**。画面アダプタをレジストリから読み、候補を 6 フレームだけ実エンコードして確かめる。結果は `ffmpeg.hardware_probe` に覚える |
+| `utils/hwaccel` | **GPU (ハードウェアエンコーダ) が使えるかの判定と、CPU との速さ比べ**。画面アダプタをレジストリから読み、候補を 6 フレームだけ実エンコードして確かめる (書き出しの直前に自動で 1 回)。「PC性能判定」ではさらに 1080p60 の 10 秒を GPU と CPU で書き出して速いほうを採る。結果は `ffmpeg.hardware_probe` に覚える | 
+| `gui/hwaccel_probe_dialog` | 「PC性能判定」のモーダル。ワーカースレッドで測り、4 段の進捗と中止を出す。設定画面と初回ウィザード W5 の双方から呼ぶ |
 
 ### 4.3 Timeline
 
@@ -539,7 +540,7 @@ Timeline
 | `loudness` | 目標 I / TP / LRA、2 パス、出力の検証と補正 | 正規化 |
 | `preview` | 字幕プレビュー (尺・寸法・プリセット・音声) | 字幕一覧画面 |
 | `timeline` | 編集画面の全設定 (プロジェクト・トラック・SE トラック・文字寄せ・アニメーション・ショートカット・プレビュー・プロキシ・波形・UI 寸法・ヘルプ) | Timeline |
-| `ffmpeg` | 実行ファイルのパス、コーデック、出力寸法/FPS、品質プロファイル、進捗タイムアウト、**GPU 書き出し** (`hardware_encode` / `hardware_scope` / `hardware_probe` / `hardware_quality`) | 全 FFmpeg 実行 |
+| `ffmpeg` | 実行ファイルのパス、コーデック、出力寸法/FPS、品質プロファイル、進捗タイムアウト、**GPU 書き出し** (`hardware_encode` / `hardware_scope` / `hardware_probe` / `hardware_quality` / `hardware_measure`) | 全 FFmpeg 実行 |
 | `vertical` | 縦動画のキャンバス・字幕配置・切り抜き (crop) の既定 | 縦動画 |
 | `logging` | ログの出力先とレベル | 全体 |
 | `archive` | 取得 (twitch-dl)・認証・採点 (方式 A の重み)・マーカー・区間追加・見積り・クリップ処理・結合・イントロカード | 経路 B |
@@ -701,7 +702,7 @@ AutoEditError
 
 | 層 | 実体 | 役割 |
 |---|---|---|
-| ① ウィザード | `gui/tutorial/wizard.py` | 初回だけ出る 4 枚のダイアログ (ようこそ / ログイン / 保存先 / 2 つの用途) |
+| ① ウィザード | `gui/tutorial/wizard.py` | 初回だけ出る 5 枚のダイアログ (ようこそ / ログイン / 保存先 / 2 つの用途 / PC 性能判定)。最終頁で CPU と GPU の速さを一度だけ測る |
 | ② コーチマーク | `gui/tutorial/overlay.py` | 本物の画面を暗転し、案内する部品だけ穴を空けて吹き出しを出す |
 | ③ 設定タブ | `gui/tutorial/settings_tab.py` | 設定画面の「チュートリアル」タブ。章ごとにいつでも出せる |
 
