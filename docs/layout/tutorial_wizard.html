@@ -7,9 +7,10 @@
 <link rel="stylesheet" href="theme.css">
 <style>
 /* ------------------------------------------------------------------
-   初回チュートリアルのウィザード (設計案 / docs/request/ver15/resolve.md §6)
+   初回チュートリアルのウィザード (docs/request/ver15/resolve.md §6)
 
-   まだ実装は無い。寸法は resolve.md §8 で決めた設定値から取っている。
+   W1〜W4 は src/gui/tutorial/wizard.py に実装済み。W5 (ver16 / resolve2 §9) は設計案。
+   寸法は resolve.md §8 で決めた設定値から取っている。
      setting.json tutorial.wizard.width_px / height_px = 720 x 520
    ------------------------------------------------------------------ */
 
@@ -67,10 +68,14 @@
 <div class="page-head">
   <h1>初回ウィザード (チュートリアル / 設計案)</h1>
   <p>
-    設計: <code>docs/request/ver15/resolve.md</code> §4.1 / §6。実装は未着手。<br>
-    置き場の予定: <code>src/gui/tutorial/wizard.py</code> の <code>TutorialWizard</code> (モーダル)。<br>
+    設計: <code>docs/request/ver15/resolve.md</code> §4.1 / §6。<br>
+    置き場: <code>src/gui/tutorial/wizard.py</code> の <code>TutorialWizard</code> (モーダル)。
+    W1〜W4 は実装済み。<br>
     サイズは 720 x 520 (<code>setting.json</code> の <code>tutorial.wizard.width_px / height_px</code>)。
-    初回起動のときだけ自動で開き、どの段でも「スキップ」で終われる。
+    初回起動のときだけ自動で開き、どの段でも「スキップ」で終われる。<br>
+    <strong>追記 (ver16 / 設計案・未実装)</strong>: 末尾へ <strong>W5「PC の性能を測ります」</strong>
+    を足す (<code>docs/request/ver16/resolve2.md</code> §9)。
+    全員が一度ここで CPU と GPU の速さを測り、速いほうで書き出すようにする。
   </p>
   <div class="page-nav">
     <a href="index.html">一覧へ戻る</a>
@@ -100,8 +105,8 @@
     <div class="win-body">
       <div class="wz-steps">
         <span class="dot is-current"></span><span class="dot"></span>
-        <span class="dot"></span><span class="dot"></span>
-        <span class="label">1 / 4</span>
+        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+        <span class="label">1 / 5</span>
       </div>
 
       <div class="panel wz-page">
@@ -151,8 +156,8 @@
     <div class="win-body">
       <div class="wz-steps">
         <span class="dot is-done"></span><span class="dot is-current"></span>
-        <span class="dot"></span><span class="dot"></span>
-        <span class="label">2 / 4</span>
+        <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+        <span class="label">2 / 5</span>
       </div>
 
       <div class="panel wz-page">
@@ -207,8 +212,8 @@
     <div class="win-body">
       <div class="wz-steps">
         <span class="dot is-done"></span><span class="dot is-done"></span>
-        <span class="dot is-current"></span><span class="dot"></span>
-        <span class="label">3 / 4</span>
+        <span class="dot is-current"></span><span class="dot"></span><span class="dot"></span>
+        <span class="label">3 / 5</span>
       </div>
 
       <div class="panel wz-page">
@@ -289,8 +294,8 @@
     <div class="win-body">
       <div class="wz-steps">
         <span class="dot is-done"></span><span class="dot is-done"></span>
-        <span class="dot is-done"></span><span class="dot is-current"></span>
-        <span class="label">4 / 4</span>
+        <span class="dot is-done"></span><span class="dot is-current"></span><span class="dot"></span>
+        <span class="label">4 / 5</span>
       </div>
 
       <div class="panel wz-page">
@@ -320,6 +325,56 @@
             </span>
           </div>
         </div>
+      </div>
+
+      <div class="wz-foot">
+        <button type="button" class="btn">戻る</button>
+        <div class="spacer"></div>
+        <button type="button" class="btn">スキップ</button>
+        <button type="button" class="btn btn--primary">次へ</button>
+      </div>
+    </div>
+  </div>
+
+  <p class="caption">
+    <code>W4</code>。<strong>ver16 (設計案) で最終ページではなくなった</strong>ため、
+    「はじめる」を「次へ」へ戻し、末尾にあった案内文
+    (「つづいて、実際の画面の上で使い方を案内します」) は W5 の末尾へ移した。
+    この文は「ウィザードの次に何が起きるか」を伝えるもので、最終ページに無いと意味が崩れるため
+    (<code>docs/request/ver16/resolve2.md</code> §9.1)。
+  </p>
+
+  <!-- ============================================================
+       W5 PC の性能を測ります (ver16 / 設計案 / resolve2 §9)
+       ============================================================ -->
+  <div class="win win--wizard">
+    <div class="glow glow--a"></div>
+    <div class="glow glow--b"></div>
+
+    <div class="titlebar">
+      <span class="title">はじめてのチュートリアル</span>
+      <span class="caption-buttons"><span>&#8212;</span><span>&#9633;</span><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <div class="wz-steps">
+        <span class="dot is-done"></span><span class="dot is-done"></span>
+        <span class="dot is-done"></span><span class="dot is-done"></span><span class="dot is-current"></span>
+        <span class="label">5 / 5</span>
+      </div>
+
+      <div class="panel wz-page">
+        <h2>PC の性能を測ります</h2>
+        <p>
+          書き出しにかかる時間は、お使いの PC によって大きく変わります。<br>
+          この PC で <strong>CPU と GPU のどちらが速く書き出せるかを実際に測って</strong>、
+          速いほうを使うように設定します。
+        </p>
+        <p class="note">
+          ・1 分ほどかかります。測っているあいだ、PC が一時的に重くなることがあります。<br>
+          ・結果は保存されるので、<strong>測るのはこの 1 回だけ</strong>です。<br>
+          ・あとからでも、設定画面の「一般」&rarr;「PC性能判定」で測り直せます。
+        </p>
         <p class="note">
           つづいて、<strong>実際の画面の上</strong>で使い方を案内します (クリップ用 → アーカイブ用 → 設定画面)。
         </p>
@@ -329,13 +384,33 @@
         <button type="button" class="btn">戻る</button>
         <div class="spacer"></div>
         <button type="button" class="btn">スキップ</button>
-        <button type="button" class="btn btn--primary">はじめる</button>
+        <button type="button" class="btn">あとで測る</button>
+        <button type="button" class="btn btn--primary">測って始める</button>
       </div>
     </div>
   </div>
 
   <p class="caption">
-    <code>W4</code>。「はじめる」でウィザードを閉じ、メイン画面へコーチマーク (C1 → C2 → C3) を出す
+    <code>W5</code> (ver16 / 設計案)。<code>PAGE_COUNT</code> は 4 &rarr; 5 になり、
+    最終ページで「次へ」が変わる既存の仕掛けがそのまま効く。<br>
+    <strong>ボタンは 2 つ出す。</strong>
+    「測って始める」で<a href="settings_window.html">モーダル (設定画面のページ下段)</a> を出して測り、
+    終わったら <code>_finish()</code> へ。「あとで測る」は測らずに <code>_finish()</code>
+    (未判定のまま始まり、最初の書き出しで可否だけの軽い自動判定が走る)。<br>
+    既定の「はじめる」を「測って始める」へ差し替えるか、ボタンを 1 つ足すかは<strong>見た目の判断</strong>
+    のため、このページで確認する (resolve2 §9.2)。ページでは 2 つ足した形を描いた。<br>
+    <strong>論点</strong>: この形だと右側に「スキップ」「あとで測る」「測って始める」の 3 つが並ぶ。
+    利用者から見ると<strong>「スキップ」と「あとで測る」は同じこと</strong>に見える
+    (違いは <code>tutorial.state.skipped</code> を立てるかどうかだけ)。
+    W5 だけ「スキップ」を出さない、あるいは「あとで測る」を置かず「はじめる」の 1 つにして
+    測るかどうかはチェックボックスで選ばせる、といった形もありうる。<br>
+    「スキップ」は既存どおり効く。リリース後は全利用者にチュートリアルを一度見せる決まり (ver15 Q3)
+    のため、<strong>更新した既存利用者も W5 を一度通る</strong> (resolve2 §9.4)。
+  </p>
+
+  <p class="caption">
+    最終ページの「測って始める」から <code>_finish()</code> までが済むと、ウィザードを閉じて
+    メイン画面へコーチマーク (C1 → C2 → C3) を出す
     (<a href="tutorial_coach.html">チュートリアル (コーチマーク)</a>)。<br>
     Timeline 編集画面と切り抜き編集画面の章 (C4 / C5) は<strong>予約</strong>され、
     その画面が初めて開いたときに出る。
