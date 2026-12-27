@@ -662,6 +662,79 @@ class HardwareEncodeSettingsTest(unittest.TestCase):
         self.assertEqual(probe.get("encoder", ""), "",
                          "配布 setting.json に判定結果が焼き付いています")
         self.assertEqual(probe.get("fingerprint", ""), "")
+        # 速さの実測 (resolve2 §6) も「まだ測っていない」状態で配る
+        self.assertFalse(probe.get("measured", False),
+                         "配布 setting.json が「測り終えている」ことになっています")
+        self.assertEqual((probe.get("gpu_ms", 0), probe.get("cpu_ms", 0)), (0, 0))
+
+    # ------------------------------------------------------------------
+    # 「PC性能判定」で足したキー (docs/request/ver16/resolve2.md §6 / S2)
+    # ------------------------------------------------------------------
+
+    # 既定は「速さはまだ測っていない」+ 2026-12-27 の実測で決めた測定条件
+    def test_measure_defaults(self):
+        ffmpeg = sw.DEFAULT_SETTINGS["ffmpeg"]
+        probe = ffmpeg["hardware_probe"]
+        self.assertFalse(probe["measured"])
+        self.assertEqual((probe["gpu_ms"], probe["cpu_ms"]), (0, 0))
+        measure = ffmpeg["hardware_measure"]
+        self.assertEqual(measure["size"], "1920x1080")           # 出力設定と揃える
+        self.assertEqual(measure["rate"], 60)
+        self.assertEqual(measure["duration_sec"], 10)            # Q7 の実測で決定
+        self.assertGreater(measure["timeout_sec"], measure["duration_sec"])
+
+    # resolve2 より前の形 (判定結果はあるが速さのキーが無い) にも補完される
+    def test_measure_keys_are_filled(self):
+        data = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        data["ffmpeg"] = copy.deepcopy(data["ffmpeg"])
+        data["ffmpeg"]["hardware_probe"] = {                     # ver16 S1 より前の形
+            "fingerprint": "fp", "encoder": "h264_qsv",
+            "checked_at": "2026-12-25T18:16:55", "failures": 1,
+        }
+        data["ffmpeg"].pop("hardware_measure", None)
+        merged = sw._merge_with_defaults(data)
+        self.assertTrue(sw._normalize_legacy_values(merged),
+                        "補完した場合は永続化のため True を返すこと")
+        probe = merged["ffmpeg"]["hardware_probe"]
+        self.assertEqual(probe["encoder"], "h264_qsv")           # 既存の判定結果は温存
+        self.assertEqual(probe["failures"], 1)
+        self.assertFalse(probe["measured"])                      # 速さは未測定あつかい
+        self.assertEqual((probe["gpu_ms"], probe["cpu_ms"]), (0, 0))
+        self.assertEqual(merged["ffmpeg"]["hardware_measure"]["duration_sec"], 10)
+
+    # 測定条件を手で書き換えてあれば、その値を温存する
+    def test_measure_conditions_are_kept(self):
+        data = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        data["ffmpeg"] = copy.deepcopy(data["ffmpeg"])
+        data["ffmpeg"]["hardware_measure"] = {"duration_sec": 20}
+        merged = sw._merge_with_defaults(data)
+        sw._normalize_legacy_values(merged)
+        measure = merged["ffmpeg"]["hardware_measure"]
+        self.assertEqual(measure["duration_sec"], 20)            # 利用者の値
+        self.assertEqual(measure["size"], "1920x1080")           # 足りない分は既定
+
+    # 配布物のサニタイズが新キーも既定へ戻すこと (resolve2 §6)
+    #
+    # main_window.spec は PyInstaller を import するため読み込めない。
+    # _RESET_STATE_PATHS の定義だけを構文解析で取り出して突き合わせる。
+    def test_spec_resets_measure_keys(self):
+        import ast
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "src", "main_window.spec")
+        with io.open(path, encoding="utf-8") as handle:
+            tree = ast.parse(handle.read())
+        reset = None
+        for node in tree.body:
+            if (isinstance(node, ast.Assign)
+                    and getattr(node.targets[0], "id", "") == "_RESET_STATE_PATHS"):
+                reset = ast.literal_eval(node.value)
+        self.assertIsNotNone(reset, "_RESET_STATE_PATHS が見つかりません")
+        defaults = dict((tuple(keys), value) for keys, value in reset)
+        probe_default = defaults[("ffmpeg", "hardware_probe")]
+        # 既定へ戻す形が DEFAULT_SETTINGS と一致すること (キーを足したら両方直す)
+        self.assertEqual(probe_default,
+                         sw.DEFAULT_SETTINGS["ffmpeg"]["hardware_probe"])
 
     # 設定画面が settings を丸ごと保存しても判定結果が巻き戻らない (§2.4)
     def test_probe_is_kept_from_file(self):

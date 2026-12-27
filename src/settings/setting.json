@@ -560,7 +560,16 @@
             "fingerprint": "",
             "encoder": "",
             "checked_at": "",
-            "failures": 0
+            "failures": 0,
+            "measured": false,
+            "gpu_ms": 0,
+            "cpu_ms": 0
+        },
+        "hardware_measure": {
+            "size": "1920x1080",
+            "rate": 60,
+            "duration_sec": 10,
+            "timeout_sec": 180
         },
         "hardware_quality": {
             "h264_qsv": {

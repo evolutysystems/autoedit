@@ -630,6 +630,29 @@ def hardware_quality_options(ffmpeg_settings, encoder, intermediate=False):
     return options
 
 
+# 「PC性能判定」で速さを測るときの条件を設定から読む (ver16 resolve2 §1.3)
+#
+# setting.json の ffmpeg.hardware_measure をそのまま hwaccel.measure() の引数名へ写す。
+# 値が無い・型が違うキーは落とし、モジュールの既定 (同じ値) で測らせる。
+# 素材の寸法と尺を変えると判定の精度と待ち時間が変わるため、設定で持たせてある。
+def hardware_measure_options(ffmpeg_settings):
+    source = (ffmpeg_settings or {}).get("hardware_measure")
+    if not isinstance(source, dict):
+        return {}
+    options = {}
+    size = str(source.get("size", "") or "").strip()
+    if size:
+        options["size"] = size
+    for key, name in (("rate", "rate"), ("duration_sec", "duration_sec"),
+                      ("timeout_sec", "timeout_sec")):
+        value = source.get(key)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if value > 0:
+            options[name] = value
+    return options
+
+
 # 最初の書き出しの前に 1 回だけ GPU を判定する (§2.1)
 #
 # すでに覚えてある判定結果が使える (指紋が一致し、失敗が上限未満) ならそれを使う。

@@ -358,8 +358,12 @@ def measure(ffmpeg_exe, encoder, quality_options=(), limit_ms=None, cancel_cb=No
 # 中止されたときは **None を返す** (結果を書かず、未判定のまま残す / §4)。
 def probe_and_measure(ffmpeg_exe, adapters, app_version, quality_resolver=None,
                       cpu_encoder=CPU_ENCODER, cpu_quality_options=(),
+                      measure_options=None,
                       prober=None, measurer=None, progress_cb=None, cancel_cb=None):
     measure_speed = measurer or measure
+    # 素材の寸法・尺は setting.json の ffmpeg.hardware_measure から来る (resolve2 §1.3)。
+    # 渡されなければモジュールの既定 (= 同じ値) で測る。
+    conditions = dict(measure_options or {})
     _notify(progress_cb, STEP_PROBE)
     result = probe(ffmpeg_exe, adapters, app_version,
                    quality_resolver=quality_resolver, prober=prober)
@@ -374,7 +378,7 @@ def probe_and_measure(ffmpeg_exe, adapters, app_version, quality_resolver=None,
     _notify(progress_cb, STEP_GPU)
     options = list(quality_resolver(encoder)) if quality_resolver else []
     status, gpu_ms, _init_ms = measure_speed(
-        ffmpeg_exe, encoder, options, cancel_cb=cancel_cb)
+        ffmpeg_exe, encoder, options, cancel_cb=cancel_cb, **conditions)
     if status == STATUS_CANCELLED:
         return None
     if status != STATUS_OK:
@@ -389,7 +393,7 @@ def probe_and_measure(ffmpeg_exe, adapters, app_version, quality_resolver=None,
     _notify(progress_cb, STEP_CPU)
     cpu_status, cpu_ms, _cpu_init = measure_speed(
         ffmpeg_exe, cpu_encoder, list(cpu_quality_options),
-        limit_ms=gpu_ms, cancel_cb=cancel_cb)
+        limit_ms=gpu_ms, cancel_cb=cancel_cb, **conditions)
     if cpu_status == STATUS_CANCELLED:
         return None
 

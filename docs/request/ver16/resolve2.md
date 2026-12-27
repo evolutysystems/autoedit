@@ -376,6 +376,12 @@ probe_and_measure(ffmpeg_exe, adapters, app_version,
     "measured": false,        // [追加] 速さまで測ったか (false = 可否だけ判定した)
     "gpu_ms": 0,              // [追加] GPU 側の実効所要 (§1.2 の差し引き後)
     "cpu_ms": 0               // [追加] CPU 側の実効所要。打ち切りのときは打ち切り値
+},
+"hardware_measure": {         // [追加] 速さを測るときの条件 (§1.3 / Q7 の実測で決定)
+    "size": "1920x1080",      // 出力設定と揃える
+    "rate": 60,
+    "duration_sec": 10,       // 縮めると初期化の割合が増えて精度が落ちる
+    "timeout_sec": 180        // 1 本あたりの打ち切り (固まる環境向けの安全弁)
 }
 ```
 
@@ -388,7 +394,15 @@ probe_and_measure(ffmpeg_exe, adapters, app_version,
 * 新しいキーなので **`_fill_ffmpeg_nested_defaults()` の補完対象に入ること**と、
   **`main_window.spec` の `_RESET_STATE_PATHS` が既定へ戻すこと**を確かめる
   (どちらも `hardware_probe` を丸ごと扱っているため、キーを足すだけで効くはず / §12 S2)。
+  → **S2 で確認した。** 補完は効いた (`_fill_dict_defaults` が入れ子を再帰で埋める) が、
+  **`_RESET_STATE_PATHS` は既定値を手で書き写しているため追記が要った**。キーを足したら
+  両方を直す決まりになるので、`DEFAULT_SETTINGS` と一致するかをテストで突き合わせる。
+* `hardware_measure` 自体 (入れ子ごと無い場合) は `_merge_with_defaults` が
+  セクションの既定から補う。`_fill_dict_defaults` は**既にある入れ子**しか見ないため、
+  入れ子を新設するときはこちらの経路で入る。
 * `tests/test_settings_migration.py` へ既定値と移行の検証を足す (ver16 S9 と同じ約束)。
+* 測定条件は `ffmpeg_runner.hardware_measure_options()` が読み、`probe_and_measure()` の
+  `measure_options` へ渡す。空・0 以下・型違いの値は落として `hwaccel` の既定で測る。
 * `hardware_scope` (all / intermediate_only / final_only) は**画面へ出さない**。
   切り戻し・サポート用の値で、利用者が選ぶものではない。
 
@@ -570,7 +584,7 @@ GPU の無い環境でも回るよう、`hwaccel` の実測関数をモックし
 | # | 作業 |
 |---|---|
 | S1 | ~~`hwaccel` に速さの実測を足す (§1)。素材と尺を実測で確定 (Q7) / 初期化の差し引きの妥当性を確認 / 単体テスト~~ → **実装済み (2026-12-27)**。`measure()` / `probe_and_measure()` / 中止と打ち切り / 可否判定の再試行 (§1.5) / 単体テスト 15 件 |
-| S2 | `hardware_probe` の新キー 3 つ (§6) と既定補完・配布サニタイズ・移行テスト。**あわせて §1.3 の測定条件 (素材の寸法・フレームレート・尺) も `setting.json` へ出す** |
+| S2 | ~~`hardware_probe` の新キー 3 つ (§6) と既定補完・配布サニタイズ・移行テスト。あわせて §1.3 の測定条件も `setting.json` へ出す~~ → **実装済み (2026-12-27)**。`hardware_measure` を新設し、`_RESET_STATE_PATHS` を追記。移行テスト 5 件 (配布物のサニタイズは `main_window.spec` を構文解析で突き合わせ) |
 | S3 | `prepare_hardware_encode(..., force=False)` の追加 (§5) + 単体テスト。**あわせて自動判定の進捗表示 (Q5) を 5 か所へ渡す** |
 | S4 | モーダル (`gui/hwaccel_probe_dialog.py`) → 設定画面の「PC性能判定」ブロック (§3) → チュートリアル W5 (§9)。`catalog_en` の対訳と `docs/layout/*.html` への反映を同時に行う |
 | S5 | `docs/design/design.md` と `test_matrix.md` へ反映 / resolve.md の「Figma」記述と §2.2「速度は測らない」を本書の決定へ合わせる |

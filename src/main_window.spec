@@ -51,9 +51,13 @@ _EMPTIED_LIST_PATHS = (
 # そのまま全利用者へ渡ると実害が出る値である。
 #   ffmpeg.hardware_probe : 開発端末の GPU 判定結果 (指紋ごと載ると、利用者の PC で
 #                           測り直されるまで的外れなエンコーダを使おうとする)
+#   ffmpeg.hardware_probe の measured / gpu_ms / cpu_ms も同じ (ver16 resolve2 §6)。
+#                           開発端末で測った所要を載せても利用者の PC では意味がなく、
+#                           「測り終えている」ことになると設定画面の表示まで食い違う。
 _RESET_STATE_PATHS = (
     (('ffmpeg', 'hardware_probe'),
-     {'fingerprint': '', 'encoder': '', 'checked_at': '', 'failures': 0}),
+     {'fingerprint': '', 'encoder': '', 'checked_at': '', 'failures': 0,
+      'measured': False, 'gpu_ms': 0, 'cpu_ms': 0}),
 )
 
 # ドライブレター付きの絶対パスと UNC パス

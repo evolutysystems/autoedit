@@ -495,6 +495,38 @@ class MeasureTest(unittest.TestCase):
         self.assertEqual(len(runner.commands), 2)            # 再試行の 2 回で終わり
 
 
+# 測定条件を setting.json から読む (§1.3 / S2)
+class MeasureOptionsTest(unittest.TestCase):
+
+    # 設定の値を measure() の引数名へ写す
+    def test_reads_settings(self):
+        cfg = _ffmpeg_cfg(hardware_measure={
+            "size": "1280x720", "rate": 30, "duration_sec": 5, "timeout_sec": 60,
+        })
+        self.assertEqual(ffmpeg_runner.hardware_measure_options(cfg), {
+            "size": "1280x720", "rate": 30, "duration_sec": 5, "timeout_sec": 60,
+        })
+
+    # 無い・空・0 以下・型違いは落とし、hwaccel の既定で測らせる
+    def test_broken_values_fall_back(self):
+        self.assertEqual(ffmpeg_runner.hardware_measure_options({}), {})
+        self.assertEqual(ffmpeg_runner.hardware_measure_options(
+            {"hardware_measure": "1920x1080"}), {})
+        cfg = {"hardware_measure": {
+            "size": "  ", "rate": 0, "duration_sec": -1, "timeout_sec": "180",
+        }}
+        self.assertEqual(ffmpeg_runner.hardware_measure_options(cfg), {})
+
+    # 設定のとおりの素材で測る (hwaccel まで届いていること)
+    def test_options_reach_the_command(self):
+        runner = _FakeRunner((hwaccel.STATUS_OK, 10), (hwaccel.STATUS_OK, 20))
+        options = ffmpeg_runner.hardware_measure_options(_ffmpeg_cfg(hardware_measure={
+            "size": "1280x720", "rate": 30, "duration_sec": 5, "timeout_sec": 60,
+        }))
+        hwaccel.measure("ffmpeg.exe", "h264_qsv", runner=runner, **options)
+        self.assertIn("testsrc2=s=1280x720:r=30:d=5", runner.commands[1])
+
+
 # probe の再試行 (§1.5)
 class ProbeRetryTest(unittest.TestCase):
 
@@ -533,21 +565,23 @@ class ProbeAndMeasureTest(unittest.TestCase):
 
     # 可否判定を差し替え、速さは渡した ms をそのまま返す
     def _run(self, gpu=(hwaccel.STATUS_OK, 2000.0), cpu=(hwaccel.STATUS_OK, 5000.0),
-             encoder="h264_qsv", progress_cb=None, cancel_cb=None):
+             encoder="h264_qsv", progress_cb=None, cancel_cb=None, measure_options=None):
         self.measured = []
+        self.conditions = []
 
         def _prober(_exe, name, _options):
             return name == encoder, ""
 
-        def _measurer(_exe, name, _options=(), limit_ms=None, cancel_cb=None):
+        def _measurer(_exe, name, _options=(), limit_ms=None, cancel_cb=None, **kwargs):
             self.measured.append((name, limit_ms))
+            self.conditions.append(kwargs)
             status, elapsed = cpu if name == hwaccel.CPU_ENCODER else gpu
             return status, elapsed, 100.0
 
         return hwaccel.probe_and_measure(
             "ffmpeg.exe", self.adapters, "1.0",
             quality_resolver=lambda name: ["-q", name],
-            cpu_quality_options=["-crf", "20"],
+            cpu_quality_options=["-crf", "20"], measure_options=measure_options,
             prober=_prober, measurer=_measurer,
             progress_cb=progress_cb, cancel_cb=cancel_cb)
 
@@ -596,6 +630,17 @@ class ProbeAndMeasureTest(unittest.TestCase):
         self.assertIsNone(self._run(gpu=(hwaccel.STATUS_CANCELLED, 0.0)))
         self.assertIsNone(self._run(cpu=(hwaccel.STATUS_CANCELLED, 0.0)))
         self.assertIsNone(self._run(cancel_cb=lambda: True))  # 可否判定の直後に押した
+
+    # 測定条件は GPU 側・CPU 側の両方へ同じものを渡す (同じ素材で比べるため)
+    def test_measure_options_are_passed_to_both(self):
+        options = {"size": "1280x720", "rate": 30, "duration_sec": 5}
+        self._run(measure_options=options)
+        self.assertEqual(self.conditions, [options, options])
+
+    # 渡さなければ hwaccel の既定で測る
+    def test_measure_options_default_to_module(self):
+        self._run()
+        self.assertEqual(self.conditions, [{}, {}])
 
     # 画面へ 4 段階を知らせる (文言は画面側が持つ)
     def test_progress_steps(self):
