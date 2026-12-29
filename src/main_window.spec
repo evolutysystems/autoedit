@@ -79,6 +79,29 @@ def _load_default_settings():
     return json.loads(done.stdout.decode('utf-8'))
 
 
+# 同梱データ側へ置くビルド版数の目印を作る (error 20261229 §6-R5)。
+#
+# アプリのコードは exe の中 (PYZ) に、同梱データは _internal/ に入る。
+# 起動中のまま更新すると **exe だけ置き換わらない** ことがあり、
+# 「更新したのに直っていない」「更新ダイアログが毎回出る」状態になる。
+# 両者の版数を比べられるよう、_internal/src/version.txt を同梱して
+# 起動時に updater.find_broken_update が突き合わせる。
+def _build_version_marker():
+    root = os.path.dirname(os.path.abspath(globals().get('SPECPATH', os.getcwd())))
+    namespace = {}
+    with open(os.path.join(root, 'src', 'version.py'), encoding='utf-8') as handle:
+        exec(handle.read(), namespace)      # noqa: S102 (版数だけを読む自前のファイル)
+    version = str(namespace['__version__']).strip()
+    if not version:
+        raise SystemExit('src/version.py の __version__ が空です。')
+
+    destination = os.path.join(tempfile.mkdtemp(prefix='stretheus-version-marker-'),
+                               'version.txt')
+    with open(destination, 'w', encoding='utf-8') as handle:
+        handle.write(version)
+    return destination
+
+
 def _build_shipped_settings():
     data = _load_default_settings()
 
@@ -117,6 +140,9 @@ a = Analysis(
         # 初期設定を実行時参照先へ同梱する。開発端末のローカルパスを落とした
         # DEFAULT_SETTINGS から作ったものを入れる (上の _build_shipped_settings)
         (_build_shipped_settings(), 'src/settings'),
+        # ビルド版数の目印 (error 20261229 §6-R5)。_internal/src/version.txt へ入る。
+        # exe 内の __version__ と食い違っていれば「更新が完了していない」と分かる。
+        (_build_version_marker(), 'src'),
         # アプリアイコンを実行時のウィンドウ/タスクバー用に同梱する。
         # main_window._resolve_app_icon_path が _internal/src/gui/app.ico を解決する。
         ('gui/app.ico', 'src/gui'),

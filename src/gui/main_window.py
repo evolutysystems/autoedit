@@ -1533,9 +1533,32 @@ class MainWindow(QWidget):
     def start_update_check(self):
         if not self._settings.get("general", {}).get("auto_update_check", True):
             return
+        # 前回の更新が中途半端に終わっていないか先に確かめる (error 20261229 §6-R5)。
+        # 食い違っているときは更新チェックをしない。同じダイアログを押し続けても
+        # 直らない (本体 exe が置き換わらない) ため、やることを案内して終える。
+        if self._warn_broken_update():
+            return
         self._update_check_worker = UpdateCheckWorker(__version__, parent=self)
         self._update_check_worker.update_available.connect(self._on_update_available)
         self._update_check_worker.start()
+
+    # 更新が中途半端に終わっていれば案内する (error 20261229 §6-R5)。
+    #
+    # 本体 exe (コード) と _internal (同梱データ) の版が食い違っている状態で、
+    # 起動中に展開された痕跡である。この状態では直したはずの不具合が直っておらず、
+    # 更新チェックも毎回「新版あり」と言い続けるため、原因と対処を伝える。
+    # 案内したときは True を返す (呼び出し側は更新チェックを行わない)。
+    def _warn_broken_update(self):
+        broken = updater.find_broken_update(__version__)
+        if not broken:
+            return False
+        QMessageBox.warning(
+            self, tr("更新"),
+            tr("前回の更新が完了していません（本体 {code} / 同梱物 {bundled}）。\n"
+               "Stretheus をすべて終了してから、インストーラをもう一度実行してください。",
+               code=broken["code"], bundled=broken["bundled"]),
+        )
+        return True
 
     # 新版検知: 確認ダイアログを表示し、同意時にダウンロードを開始する
     def _on_update_available(self, latest):
@@ -1582,9 +1605,12 @@ class MainWindow(QWidget):
     def _on_update_downloaded(self, installer_path):
         if self._update_progress is not None:
             self._update_progress.close()
+        # 更新中にアプリを開き直されると、実行中の exe を置き換えられず更新が
+        # 中途半端に終わる (error 20261229)。ここで必ず伝える。
         QMessageBox.information(
             self, tr("更新"),
-            tr("更新プログラムを起動します。アプリを終了します。"),
+            tr("更新プログラムを起動します。アプリを終了します。\n"
+               "更新が終わるまで Stretheus を開かないでください。"),
         )
         try:
             updater.launch_installer(installer_path)
@@ -1594,7 +1620,11 @@ class MainWindow(QWidget):
                 self, tr("更新"),
                 tr("更新プログラムの起動に失敗しました。\n{error}", error=e))
             return
-        # インストーラが本体を上書きできるよう、アプリを終了する
+        # インストーラが本体 exe を置き換えられるよう、確実に終了する
+        # (error 20261229 §6-R4)。ウィンドウを閉じて closeEvent の後始末
+        # (支払い待ちワーカーの停止) を通してから event loop を抜ける。
+        # quit() だけでは残ったワーカー次第でプロセスが居座り、exe を掴み続けうる。
+        self.close()
         QApplication.quit()
 
     # ダウンロード失敗: 通常起動を継続 (更新は次回に持ち越し)
@@ -1768,6 +1798,13 @@ def _main():
     # flow17 R3)。twitch_source が凍結時に [sys.executable, "__twitchdl__", ...] を起動する。
     if len(sys.argv) > 1 and sys.argv[1] == "__twitchdl__":
         return _run_twitchdl_child()
+
+    # 起動中であることをインストーラへ知らせる (error 20261229 §6-R3)。
+    # インストーラ (AppMutex) はこれを見て「終了してください」を出す。起動中のまま
+    # 展開されると実行中の exe を置き換えられず、更新が中途半端に終わるためである。
+    # **twitch-dl 子プロセスより後に置くこと** (子は本体 exe の multi-call 起動であり、
+    # ここで mutex を作ると「アプリ起動中」と誤検知される)。
+    updater.hold_app_mutex()
 
     # 受けそこねた例外を必ず記録する (resolve.md §6-11)。
     # PySide6 はスロット内の例外を exec() の外へ出さず、windowed ビルドでは

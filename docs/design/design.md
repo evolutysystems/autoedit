@@ -637,6 +637,17 @@ Timeline
 `general.auto_update_check` が true なら起動時に GitHub Releases を確認し、新版があれば
 インストーラを取得して起動する (通信は `urllib` のみ、失敗は静かにスキップ)。
 
+**起動中のまま更新されると壊れる**ことへの備えを 3 つ持つ (error 20261229)。
+PyInstaller onedir ではアプリのコード一式が `Stretheus.exe` の中にあり、Windows は
+実行中の exe を上書きできないため、放っておくと「`_internal` だけ新版・コードは旧版」という
+半端な状態で完了してしまう (更新ダイアログが毎回出る / 直したはずの不具合が直らない)。
+
+| 仕掛け | 実体 | 役割 |
+|---|---|---|
+| 起動中の通知 | `updater.hold_app_mutex()` ↔ `AutoEdit.iss` の `AppMutex` | インストーラが「終了してください」を出せるようにする (名前は両方で一致させる) |
+| 退避してから展開 | `AutoEdit.iss` の `StashRunningExe` / 展開後の存在検証 | 起動中でも新しい exe を置けるようにし、置けなければ**中止**する |
+| 食い違いの検知 | `updater.find_broken_update()` ↔ `_internal/src/version.txt` (`main_window.spec` が同梱) | exe と同梱物の版がずれていたら案内を出し、更新チェックを止める |
+
 ---
 
 ## 8. エラー処理方針
