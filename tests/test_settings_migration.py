@@ -103,6 +103,19 @@ class NestedDefaultsTest(unittest.TestCase):
             self.assertIn(key, project, f"{key} が補完されていません")
         self.assertIn("max_items", project["library"])
 
+    # 取得データの置き場の控え (work_dir_previous) が既存 setting.json へ補完される
+    # (ver17 resolve §2.2)。既にある work_dir は触らない。
+    def test_archive_work_dir_previous_is_filled(self):
+        data = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        data["archive"] = copy.deepcopy(data["archive"])
+        data["archive"]["download"] = {"work_dir": r"D:\mywork"}     # 古い形
+        merged = sw._merge_with_defaults(data)
+        self.assertTrue(sw._fill_archive_nested_defaults(merged))
+        download = merged["archive"]["download"]
+        self.assertIn("work_dir_previous", download)
+        self.assertEqual(download["work_dir_previous"], "")
+        self.assertEqual(download["work_dir"], r"D:\mywork")
+
     # コメント用の字幕トラック設定も入れ子として補完される (ver3 resolve11 §7.3)
     def test_subtitle_tracks_defaults_are_filled(self):
         data = copy.deepcopy(sw.DEFAULT_SETTINGS)
@@ -385,16 +398,11 @@ class ProxyBlackoutMigrationTest(unittest.TestCase):
         self.assertFalse(sw._migrate_preview_proxy_mode({"timeline": {}}))
         self.assertFalse(sw._migrate_preview_proxy_mode({}))
 
-    # 配布 setting.json も "off" であること (新規インストールと既存で揃える)
-    def test_shipped_settings_is_off(self):
-        import json
-        with io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                  "src", "settings", "setting.json"),
-                     encoding="utf-8-sig") as handle:
-            shipped = json.load(handle)
+    # 新規インストールも "off" であること。
+    # 同梱する setting.json は DEFAULT_SETTINGS から作る (main_window.spec)。
+    def test_default_is_off(self):
         self.assertEqual(
-            shipped["timeline"]["preview"]["proxy"]["mode"], "off",
-            "配布 setting.json の proxy.mode が DEFAULT_SETTINGS と揃っていません")
+            sw.DEFAULT_SETTINGS["timeline"]["preview"]["proxy"]["mode"], "off")
 
 
 # 音量解析の代表値 metric の移行 (error 20261102 R3)
@@ -454,16 +462,64 @@ class VolumeMetricMigrationTest(unittest.TestCase):
         self.assertFalse(sw._migrate_volume_metric({}))
         self.assertFalse(sw._migrate_volume_metric({"volume_analysis": None}))
 
-    # 配布 setting.json も "percentile" であること (新規インストールと既存で揃える)
-    def test_shipped_settings_is_percentile(self):
-        import json
-        with io.open(os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
-                                  "src", "settings", "setting.json"),
-                     encoding="utf-8-sig") as handle:
-            shipped = json.load(handle)
+    # 新規インストールも "percentile" であること。
+    # 同梱する setting.json は DEFAULT_SETTINGS から作る (main_window.spec)。
+    def test_default_is_percentile(self):
+        self.assertEqual(sw.DEFAULT_SETTINGS["volume_analysis"]["metric"], "percentile")
+
+
+# 配布物に同梱する setting.json の出どころ (2026-12-27)
+#
+# 背景: v1.8.9 までは開発端末の src/settings/setting.json を読んで同梱していたため、
+#   開発端末のウィンドウ位置・分割位置・移行済みフラグ・自動保存 0 秒が
+#   全利用者へ渡っていた。入力を DEFAULT_SETTINGS だけにして再発を止める。
+
+
+class ShippedSettingsSourceTest(unittest.TestCase):
+
+    def _spec(self):
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "src", "main_window.spec")
+        with io.open(path, encoding="utf-8") as handle:
+            return handle.read()
+
+    # spec が開発端末の setting.json を読まないこと
+    def test_spec_does_not_read_the_working_settings(self):
+        self.assertNotIn("'settings/setting.json'", self._spec())
+        self.assertNotIn('"settings/setting.json"', self._spec())
+
+    # 同梱ファイルは DEFAULT_SETTINGS から作ること
+    def test_spec_builds_from_defaults(self):
+        spec = self._spec()
+        self.assertIn("DEFAULT_SETTINGS", spec)
+        self.assertIn("_build_shipped_settings()", spec)
+
+    # 同梱される既定にローカルの絶対パスが混ざらないこと (security.md F5)。
+    # spec 側でも検査してビルドを止めるが、テストで先に気づけるようにする。
+    def test_defaults_have_no_local_paths(self):
+        import re
+        pattern = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\)")
+        found = []
+
+        def walk(node, path="$"):
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    walk(value, f"{path}.{key}")
+            elif isinstance(node, list):
+                for index, value in enumerate(node):
+                    walk(value, f"{path}[{index}]")
+            elif isinstance(node, str) and pattern.match(node):
+                found.append(f"{path} = {node}")
+
+        walk(sw.DEFAULT_SETTINGS)
+        self.assertEqual(found, [])
+
+    # 接続先と認証情報を含まないこと (sec2 N1 / security.md F5)
+    def test_defaults_have_no_secrets(self):
+        self.assertEqual(sw.DEFAULT_SETTINGS["api"]["base_url"], "")
         self.assertEqual(
-            shipped["volume_analysis"]["metric"], "percentile",
-            "配布 setting.json の volume_analysis.metric が DEFAULT_SETTINGS と揃っていません")
+            sw.DEFAULT_SETTINGS.get("archive", {}).get("auth", {}).get("client_secret", ""), "")
 
 
 if __name__ == "__main__":
@@ -522,7 +578,10 @@ class BlurSettingsTest(unittest.TestCase):
         data.pop("blur", None)
         merged = sw._merge_with_defaults(data)
         self.assertIn("blur", merged)
-        self.assertFalse(merged["blur"]["enabled"])        # 既定は無効 (R9)
+        # 既定は有効。R9 の当初案は「無効」だったが、配布物は v1.8.0 ころから
+        # ずっと有効で配られており (開発端末の setting.json を同梱していたため)、
+        # 2026-12-27 にそれを正として DEFAULT_SETTINGS へ揃えた。
+        self.assertTrue(merged["blur"]["enabled"])
         self.assertEqual(merged["blur"]["model"]["detector_input"], 416)
 
     # 入れ子 (model / track / render / editor) の欠落キーも補われること
@@ -599,3 +658,143 @@ class BlurSettingsTest(unittest.TestCase):
         self.assertTrue(off["loudness"]["two_pass"])
         self.assertEqual(off["loudness"]["audio_bitrate"], "192k")
         del app
+
+
+# GPU 書き出しの設定 (docs/request/ver16/resolve.md §4)
+#
+# ffmpeg は長らく入れ子を持たないセクションで、入れ子の既定補完
+# (_fill_nested_defaults) の対象外だった。ver16 で hardware_probe /
+# hardware_quality という入れ子が増えたため、補完が効くかをここで押さえる。
+class HardwareEncodeSettingsTest(unittest.TestCase):
+
+    # 既定値は「自動判定・全工程・判定前は CPU」
+    def test_default_settings(self):
+        ffmpeg = sw.DEFAULT_SETTINGS["ffmpeg"]
+        self.assertEqual(ffmpeg["hardware_encode"], "auto")
+        self.assertEqual(ffmpeg["hardware_scope"], "all")
+        self.assertEqual(ffmpeg["hardware_probe"]["encoder"], "")
+        self.assertEqual(ffmpeg["hardware_probe"]["failures"], 0)
+        # 候補 3 つぶんの品質設定があり、どれも -crf を使わない (libx264 専用のため)
+        for encoder in ("h264_qsv", "h264_nvenc", "h264_amf"):
+            entry = ffmpeg["hardware_quality"][encoder]
+            self.assertNotEqual(entry["quality_opt"], "-crf")
+            self.assertIn("intermediate_quality", entry)
+
+    # 更新で入った既存利用者の setting.json に GPU 関連のキーが補完される
+    def test_hardware_keys_are_filled(self):
+        data = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        data["ffmpeg"] = copy.deepcopy(data["ffmpeg"])
+        for key in ("hardware_encode", "hardware_scope",
+                    "hardware_probe", "hardware_quality"):
+            data["ffmpeg"].pop(key, None)                        # ver16 より前の形
+        merged = sw._merge_with_defaults(data)
+        self.assertTrue(sw._normalize_legacy_values(merged),
+                        "補完した場合は永続化のため True を返すこと")
+        ffmpeg = merged["ffmpeg"]
+        self.assertEqual(ffmpeg["hardware_encode"], "auto")
+        self.assertEqual(ffmpeg["hardware_probe"]["encoder"], "")
+        self.assertIn("h264_qsv", ffmpeg["hardware_quality"])
+
+    # 入れ子の一部だけ古い場合も、足りないキーだけ埋まる (既存値は変えない)
+    def test_partial_hardware_quality_is_filled(self):
+        data = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        data["ffmpeg"] = copy.deepcopy(data["ffmpeg"])
+        data["ffmpeg"]["hardware_quality"] = {
+            "h264_qsv": {"quality_opt": "-global_quality", "quality": 23},
+        }
+        merged = sw._merge_with_defaults(data)
+        self.assertTrue(sw._normalize_legacy_values(merged))
+        table = merged["ffmpeg"]["hardware_quality"]
+        self.assertEqual(table["h264_qsv"]["quality"], 23,    # 利用者の値は温存する
+                         "既存のユーザー値を上書きしないこと")
+        self.assertIn("h264_nvenc", table)                    # 足りない候補は埋まる
+
+    # 配布する setting.json には開発端末の判定結果が入っていないこと
+    def test_shipped_settings_has_no_probe_result(self):
+        import json
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "src", "settings", "setting.json")
+        with io.open(path, encoding="utf-8-sig") as handle:
+            shipped = json.load(handle)
+        probe = shipped.get("ffmpeg", {}).get("hardware_probe", {})
+        self.assertEqual(probe.get("encoder", ""), "",
+                         "配布 setting.json に判定結果が焼き付いています")
+        self.assertEqual(probe.get("fingerprint", ""), "")
+        # 速さの実測 (resolve2 §6) も「まだ測っていない」状態で配る
+        self.assertFalse(probe.get("measured", False),
+                         "配布 setting.json が「測り終えている」ことになっています")
+        self.assertEqual((probe.get("gpu_ms", 0), probe.get("cpu_ms", 0)), (0, 0))
+
+    # ------------------------------------------------------------------
+    # 「PC性能判定」で足したキー (docs/request/ver16/resolve2.md §6 / S2)
+    # ------------------------------------------------------------------
+
+    # 既定は「速さはまだ測っていない」+ 2026-12-27 の実測で決めた測定条件
+    def test_measure_defaults(self):
+        ffmpeg = sw.DEFAULT_SETTINGS["ffmpeg"]
+        probe = ffmpeg["hardware_probe"]
+        self.assertFalse(probe["measured"])
+        self.assertEqual((probe["gpu_ms"], probe["cpu_ms"]), (0, 0))
+        measure = ffmpeg["hardware_measure"]
+        self.assertEqual(measure["size"], "1920x1080")           # 出力設定と揃える
+        self.assertEqual(measure["rate"], 60)
+        self.assertEqual(measure["duration_sec"], 10)            # Q7 の実測で決定
+        self.assertGreater(measure["timeout_sec"], measure["duration_sec"])
+
+    # resolve2 より前の形 (判定結果はあるが速さのキーが無い) にも補完される
+    def test_measure_keys_are_filled(self):
+        data = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        data["ffmpeg"] = copy.deepcopy(data["ffmpeg"])
+        data["ffmpeg"]["hardware_probe"] = {                     # ver16 S1 より前の形
+            "fingerprint": "fp", "encoder": "h264_qsv",
+            "checked_at": "2026-12-25T18:16:55", "failures": 1,
+        }
+        data["ffmpeg"].pop("hardware_measure", None)
+        merged = sw._merge_with_defaults(data)
+        self.assertTrue(sw._normalize_legacy_values(merged),
+                        "補完した場合は永続化のため True を返すこと")
+        probe = merged["ffmpeg"]["hardware_probe"]
+        self.assertEqual(probe["encoder"], "h264_qsv")           # 既存の判定結果は温存
+        self.assertEqual(probe["failures"], 1)
+        self.assertFalse(probe["measured"])                      # 速さは未測定あつかい
+        self.assertEqual((probe["gpu_ms"], probe["cpu_ms"]), (0, 0))
+        self.assertEqual(merged["ffmpeg"]["hardware_measure"]["duration_sec"], 10)
+
+    # 測定条件を手で書き換えてあれば、その値を温存する
+    def test_measure_conditions_are_kept(self):
+        data = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        data["ffmpeg"] = copy.deepcopy(data["ffmpeg"])
+        data["ffmpeg"]["hardware_measure"] = {"duration_sec": 20}
+        merged = sw._merge_with_defaults(data)
+        sw._normalize_legacy_values(merged)
+        measure = merged["ffmpeg"]["hardware_measure"]
+        self.assertEqual(measure["duration_sec"], 20)            # 利用者の値
+        self.assertEqual(measure["size"], "1920x1080")           # 足りない分は既定
+
+    # 配布物に判定結果が載らないこと (resolve2 §6)
+    #
+    # 同梱する setting.json は DEFAULT_SETTINGS から作るため
+    # (main_window.spec / 2026-12-27)、既定が未判定であれば配布物も未判定になる。
+    def test_default_probe_is_unmeasured(self):
+        probe = sw.DEFAULT_SETTINGS["ffmpeg"]["hardware_probe"]
+        self.assertEqual(probe, {"fingerprint": "", "encoder": "", "checked_at": "",
+                                 "failures": 0, "measured": False,
+                                 "gpu_ms": 0, "cpu_ms": 0})
+
+    # 設定画面が settings を丸ごと保存しても判定結果が巻き戻らない (§2.4)
+    def test_probe_is_kept_from_file(self):
+        stored = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        stored["ffmpeg"] = copy.deepcopy(stored["ffmpeg"])
+        stored["ffmpeg"]["hardware_probe"] = {
+            "fingerprint": "fp", "encoder": "h264_qsv",
+            "checked_at": "2026-12-14T00:00:00", "failures": 0,
+        }
+        payload = copy.deepcopy(sw.DEFAULT_SETTINGS)             # 画面が持つ古い値
+        with mock.patch.object(sw, "_read_settings_file", return_value=stored):
+            cleaned = sw._keep_hardware_probe_from_file(payload)
+        self.assertEqual(cleaned["ffmpeg"]["hardware_probe"]["encoder"], "h264_qsv")
+        # 判定結果を持たない保存要求は素通しする
+        without = {"general": {}}
+        with mock.patch.object(sw, "_read_settings_file", return_value=stored):
+            self.assertIs(sw._keep_hardware_probe_from_file(without), without)

@@ -351,6 +351,9 @@ def analyze(input_path, settings, progress_cb=None, comments=None, markers=None,
             request_spans=None, resolved_spans=None, resolve_missing=None):
     ffmpeg_cfg = settings.get("ffmpeg", {})
     ffmpeg_runner.ensure_available(ffmpeg_cfg)
+    # GPU を使えるかを 1 回だけ判定する (ver16 resolve §2.1)。
+    # 覚えてある結果が使えれば測らない。失敗しても CPU で続く。
+    ffmpeg_runner.prepare_hardware_encode(ffmpeg_cfg, progress_cb=progress_cb)
 
     cfg = config.method_a_config(settings)
     cell_sec = max(1, cfg["slide_sec"])

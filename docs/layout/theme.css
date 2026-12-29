@@ -505,6 +505,19 @@ body {
 .form-grid > .span2 { grid-column: 1 / -1; }
 .form-grid > .col2 { grid-column: 2; }
 
+/* 「項目名 + 入力欄」を 1 行に 2 組ならべる 4 列グリッド (字幕タブ)。
+   左右の組はちょうど半分ずつ (項目名の列は 2 つとも同じ幅へ揃える)。
+   .span-all は行いっぱい、.field-all は項目名の右から行末までを使う */
+.form-grid.two-col {
+    /* 項目名の列は 2 つとも同じ幅 (いちばん長い文言ぶん)、入力欄の列は等分 */
+    grid-template-columns: repeat(2, minmax(var(--column-label-width), max-content) minmax(0, 1fr));
+}
+/* 入力欄の中身 (長いコンボの文字など) で列が広がらないようにする */
+.form-grid.two-col > :not(.label) { min-width: 0; }
+.form-grid.two-col .combo-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.form-grid.two-col > .span-all { grid-column: 1 / -1; }
+.form-grid.two-col > .field-all { grid-column: 2 / -1; }
+
 /* QFormLayout (インスペクタ) */
 .form-rows { display: grid; grid-template-columns: max-content 1fr; column-gap: 8px; row-gap: 6px; align-items: center; }
 .form-rows > .label { color: var(--text-primary); white-space: nowrap; }
@@ -520,4 +533,40 @@ body {
     display: flex;
     align-items: center;
     justify-content: center;
+}
+
+/* ------------------------------------------------------------------
+   印刷 / PDF 書き出し (docs/layout/pdf/*.pdf の生成に使う)
+
+   画面は暗い下地に明るい文字で成り立っているため、ブラウザの既定
+   (背景色を落として印刷する) では文字が白地に白で消えてしまう。
+   背景を必ず出すよう指定し、紙では使えないテーマ切り替えの帯を隠す。
+
+   生成例 (Windows):
+     msedge --headless=old --disable-gpu --no-pdf-header-footer ^
+            --print-to-pdf=docs/layout/pdf/main_window.pdf ^
+            file:///<リポジトリ>/docs/layout/main_window.html
+   ------------------------------------------------------------------ */
+
+@media print {
+    /* 背景・境界線を落とさずに出す (ガラスの見立てが背景色でできているため) */
+    *, *::before, *::after {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    @page {
+        size: A3 landscape;   /* Timeline 編集画面 (1280px) が 1 枚に収まる幅 */
+        margin: 10mm;
+    }
+
+    html, body { background: #2A2A2E; }
+    body { padding: 0; }
+
+    /* 紙の上では押せない操作 (ページ移動・ライト/ダーク切り替え) は隠す */
+    .page-nav { display: none; }
+
+    /* 窓は途中で切らない (切れると配置が読めなくなる) */
+    .win { break-inside: avoid; box-shadow: none; }
+    .caption { break-before: avoid; }
 }

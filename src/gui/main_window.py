@@ -31,6 +31,8 @@ if __package__ is None or __package__ == "":
     from src.gui.timeline.timeline_editor_dialog import TimelineEditorDialog
     from src.gui.volume_threshold_dialog import VolumeThresholdDialog
     from src.gui.points_indicator import PointsIndicator, WatermarkConfirmBridge
+    from src.gui import tutorial
+    from src.gui.tutorial import registry as tutorial_registry
     from src.gui.subscription_window import SubscriptionWindow
     from src.pipeline.pipeline_runner import (
         is_timeline_mode,
@@ -92,6 +94,8 @@ else:
     from .file_drop_area import FileDropArea
     from .log_workers import LogFlushWorker
     from .points_indicator import PointsIndicator, WatermarkConfirmBridge
+    from . import tutorial
+    from .tutorial import registry as tutorial_registry
     from .project_library_dialog import ProjectLibraryDialog
     from .project_resume_row import PROJECT_FILE_FILTER, confirm_project_kind
     from .subscription_window import SubscriptionWindow
@@ -690,6 +694,19 @@ class ClipTabWidget(QWidget):
         self._spinner_timer.setInterval(_SPINNER_INTERVAL_MS)
         self._spinner_timer.timeout.connect(self._tick_spinner)
 
+        # チュートリアルが指し示す部品を名前で登録する (ver15 resolve §3.1 / S2)。
+        # 登録するだけで見た目も挙動も変わらない。章の定義 (chapters.py) は
+        # ここで付けた名前しか知らないため、部品を差し替えてもこの表だけ直せばよい。
+        tutorial_registry.register_targets({
+            "clip.drop_area": self.drop_area,
+            "clip.input_edit": self.input_edit,
+            "clip.browse_button": self.browse_button,
+            "clip.resume_button": self.resume_button,
+            "clip.run_button": self.run_button,
+            "clip.progress_bar": self.progress_bar,
+            "clip.status_label": self.status_label,
+        })
+
     # アイコンをテーマの色で描き直す (resolve3 §5.10-2)
     # ボタンアイコンは QPixmap へ焼き込むため、OS の明暗が切り替わったら作り直す必要がある。
     def refresh_theme(self):
@@ -1275,6 +1292,19 @@ class MainWindow(QWidget):
 
         root.addWidget(self.tabs)
 
+        # チュートリアルが指し示す部品 (ver15 resolve §3.1 / S2)。
+        # タブ 1 枚ぶんの矩形はタブバーから採るため、タブバー自体も登録する
+        # (QTabWidget はタブごとのウィジェットを持たない)。
+        tutorial_registry.register_targets({
+            "main.window": self,
+            "main.tabs": self.tabs,
+            "main.tab_bar": self.tabs.tabBar(),
+            "main.settings_button": self.settings_button,
+            "main.subscription_button": self.subscription_button,
+            "main.points_indicator": self.points_indicator,
+            "main.language_combo": self.language_combo,
+        })
+
     # 種別違いのプロジェクトを、その種別のタブの選択状態へ移す (ver3 resolve9 §3-4)
     # 実行はしない (選択状態にするところまで)。長い処理は各タブで明示的に始めさせる。
     # クリップ用タブは「編集の続き」行を持たなくなったため、タブ共通の受け口
@@ -1315,7 +1345,11 @@ class MainWindow(QWidget):
             self._settings_window.raise_()
             self._settings_window.activateWindow()
             return
-        self._settings_window = SettingsWindow()
+        # 取得データの置き場は実行中に変えさせない (ver17 resolve §4.6)。
+        # 設定画面は実行中かどうかを自分では知らないため、ここから教える。
+        # 設定ボタン自体は実行中は無効だが、開いたままにして実行を始めることはできる。
+        self._settings_window = SettingsWindow(
+            is_busy=lambda: bool(self._running_tabs))
         # アカウントタブでログイン / ログアウトされた可能性があるため、
         # 閉じたら残高インジケータを作り直す (ver5 resolve §5.6)。
         #
@@ -1505,9 +1539,32 @@ class MainWindow(QWidget):
     def start_update_check(self):
         if not self._settings.get("general", {}).get("auto_update_check", True):
             return
+        # 前回の更新が中途半端に終わっていないか先に確かめる (error 20261229 §6-R5)。
+        # 食い違っているときは更新チェックをしない。同じダイアログを押し続けても
+        # 直らない (本体 exe が置き換わらない) ため、やることを案内して終える。
+        if self._warn_broken_update():
+            return
         self._update_check_worker = UpdateCheckWorker(__version__, parent=self)
         self._update_check_worker.update_available.connect(self._on_update_available)
         self._update_check_worker.start()
+
+    # 更新が中途半端に終わっていれば案内する (error 20261229 §6-R5)。
+    #
+    # 本体 exe (コード) と _internal (同梱データ) の版が食い違っている状態で、
+    # 起動中に展開された痕跡である。この状態では直したはずの不具合が直っておらず、
+    # 更新チェックも毎回「新版あり」と言い続けるため、原因と対処を伝える。
+    # 案内したときは True を返す (呼び出し側は更新チェックを行わない)。
+    def _warn_broken_update(self):
+        broken = updater.find_broken_update(__version__)
+        if not broken:
+            return False
+        QMessageBox.warning(
+            self, tr("更新"),
+            tr("前回の更新が完了していません（本体 {code} / 同梱物 {bundled}）。\n"
+               "Stretheus をすべて終了してから、インストーラをもう一度実行してください。",
+               code=broken["code"], bundled=broken["bundled"]),
+        )
+        return True
 
     # 新版検知: 確認ダイアログを表示し、同意時にダウンロードを開始する
     def _on_update_available(self, latest):
@@ -1554,9 +1611,12 @@ class MainWindow(QWidget):
     def _on_update_downloaded(self, installer_path):
         if self._update_progress is not None:
             self._update_progress.close()
+        # 更新中にアプリを開き直されると、実行中の exe を置き換えられず更新が
+        # 中途半端に終わる (error 20261229)。ここで必ず伝える。
         QMessageBox.information(
             self, tr("更新"),
-            tr("更新プログラムを起動します。アプリを終了します。"),
+            tr("更新プログラムを起動します。アプリを終了します。\n"
+               "更新が終わるまで Stretheus を開かないでください。"),
         )
         try:
             updater.launch_installer(installer_path)
@@ -1566,7 +1626,11 @@ class MainWindow(QWidget):
                 self, tr("更新"),
                 tr("更新プログラムの起動に失敗しました。\n{error}", error=e))
             return
-        # インストーラが本体を上書きできるよう、アプリを終了する
+        # インストーラが本体 exe を置き換えられるよう、確実に終了する
+        # (error 20261229 §6-R4)。ウィンドウを閉じて closeEvent の後始末
+        # (支払い待ちワーカーの停止) を通してから event loop を抜ける。
+        # quit() だけでは残ったワーカー次第でプロセスが居座り、exe を掴み続けうる。
+        self.close()
         QApplication.quit()
 
     # ダウンロード失敗: 通常起動を継続 (更新は次回に持ち越し)
@@ -1624,6 +1688,7 @@ def _offer_legacy_cleanup(settings, parent=None):
     if not items:
         # 無ければ黙って覚えるだけ (以後この確認は走らない)
         download["legacy_cache_checked"] = True
+        download["work_dir_previous"] = ""
         _save_settings_quietly(settings)
         return
 
@@ -1640,6 +1705,9 @@ def _offer_legacy_cleanup(settings, parent=None):
         QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes)
     # 「いいえ」でも覚える。毎回の起動で尋ねられる方が煩わしい。
     download["legacy_cache_checked"] = True
+    # 直前の置き場も忘れる (ver17 resolve §4.5)。
+    # 「いいえ」= 残すと決めた、「はい」= 回収した。どちらでも二度と尋ねない。
+    download["work_dir_previous"] = ""
     if answer == QMessageBox.Yes:
         freed = legacy_cache.reclaim(items)
         QMessageBox.information(
@@ -1741,6 +1809,13 @@ def _main():
     if len(sys.argv) > 1 and sys.argv[1] == "__twitchdl__":
         return _run_twitchdl_child()
 
+    # 起動中であることをインストーラへ知らせる (error 20261229 §6-R3)。
+    # インストーラ (AppMutex) はこれを見て「終了してください」を出す。起動中のまま
+    # 展開されると実行中の exe を置き換えられず、更新が中途半端に終わるためである。
+    # **twitch-dl 子プロセスより後に置くこと** (子は本体 exe の multi-call 起動であり、
+    # ここで mutex を作ると「アプリ起動中」と誤検知される)。
+    updater.hold_app_mutex()
+
     # 受けそこねた例外を必ず記録する (resolve.md §6-11)。
     # PySide6 はスロット内の例外を exec() の外へ出さず、windowed ビルドでは
     # sys.stderr も None のため、ここを設定しないと**痕跡が何も残らない**。
@@ -1780,6 +1855,13 @@ def _main():
     window.show()
     # 旧版が残した取得データの回収 (§6-6-6)。画面が出てから 1 度だけ尋ねる。
     _offer_legacy_cleanup(settings, window)
+    # 初回だけチュートリアル (ウィザード → 本物の画面への案内) を出す
+    # (ver15 resolve §4.3)。初回でなければ何もしない。更新で入った既存利用者にも
+    # 出さない (使った痕跡で判定する)。失敗しても起動は続ける。
+    try:
+        tutorial.start_if_first_run(settings, window)
+    except Exception:  # noqa: BLE001 (チュートリアルの失敗でアプリを止めない)
+        _logger.exception("チュートリアルを開始できませんでした")
     # 起動の記録 (セッション開始 + AppStart)。画面が出てから積む。
     telemetry.app_started(startup_ms=(time.monotonic() - started_at) * 1000.0)
     # 正常終了を記録する。ここを通らずに落ちた場合は、次回起動時に

@@ -19,7 +19,7 @@ import os
 
 from ..utils import trash
 from ..utils.logger import get_logger
-from .config import legacy_work_dir
+from .config import download_config, legacy_work_dir
 
 _logger = get_logger(__name__)
 
@@ -58,18 +58,34 @@ def folder_size(path):
 # 戻り値: [{"path", "bytes", "label"}…] (サイズの大きい順)
 # min_bytes 未満のものは含めない (知らせる価値がないため)。
 def find_reclaimable(settings, min_bytes=MIN_NOTICE_BYTES):
+    from .work_dir_move import current_work_dir, same_path  # noqa: PLC0415 (循環参照回避)
+
     found = []
+    current = current_work_dir(settings)
+    seen = {os.path.normcase(os.path.abspath(current))}
 
     # ① twitch-dl の断片キャッシュ (実在するときのみ)
     cache = twitchdl_cache_dir()
     if cache:
         found.append({"path": cache, "bytes": folder_size(cache),
                       "label": "取得時の一時データ"})
+        seen.add(os.path.normcase(os.path.abspath(cache)))
 
-    # ② 旧い作業フォルダ (インストールフォルダ配下)。
-    #    現行の置き場と同じなら対象外 (移行前の利用者だけが該当する)。
+    # ② 直前の置き場 (ver17 resolve §4.5)。
+    #    設定画面で置き場を変えたが**中身を移さなかった**ときに覚えてある。
+    #    10〜25 GB がそのまま残るため、現行の置き場より先に知らせる価値がある。
+    previous = download_config(settings)["work_dir_previous"]
+    if previous and os.path.isdir(previous) and not same_path(previous, current):
+        found.append({"path": os.path.abspath(previous),
+                      "bytes": folder_size(previous),
+                      "label": "以前の保存先に残った配信データ"})
+        seen.add(os.path.normcase(os.path.abspath(previous)))
+
+    # ③ 旧い作業フォルダ (インストールフォルダ配下)。
+    #    現行の置き場・②と同じなら対象外 (移行前の利用者だけが該当する)。
     legacy = legacy_work_dir(settings)
-    if legacy and os.path.isdir(legacy):
+    if (legacy and os.path.isdir(legacy)
+            and os.path.normcase(os.path.abspath(legacy)) not in seen):
         found.append({"path": legacy, "bytes": folder_size(legacy),
                       "label": "以前の保存先に残った配信データ"})
 

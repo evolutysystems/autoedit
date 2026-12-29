@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
-from PySide6.QtCore import Qt, QUrl, Signal
+from PySide6.QtCore import QEventLoop, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import (
     QDesktopServices,
     QDoubleValidator,
@@ -15,6 +15,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import (
     QApplication,
+    QButtonGroup,
     QCheckBox,
     QColorDialog,
     QComboBox,
@@ -24,7 +25,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QLineEdit,
     QMessageBox,
+    QProgressDialog,
     QPushButton,
+    QRadioButton,
     QSpinBox,
     QTabWidget,
     QVBoxLayout,
@@ -44,20 +47,24 @@ from PySide6.QtWidgets import (
 # archive.config はカテゴリー・「必ず残す区間」の既定の出どころ (ver15 resolve1 §8)。
 # 同じ値を 2 か所へ書くと「直したのに変わらない」が起きるため、ここから参照する。
 # PySide6 には依存しない (utils/logger と utils/trash だけを引く)。
+# work_dir_move は取得データの置き場の検証・移動を持つ唯一の場所 (ver17 resolve §12 S2)。
+# Qt には依存しないため、ここから読んでも循環しない。
 try:
     from src.archive import config as _archive_config
+    from src.archive import work_dir_move
     from src.gui import color_field, theme, wheel_guard
     from src.i18n import tr
     from src.modules import output_profile
-    from src.utils import disk
+    from src.utils import disk, hwaccel
 except ImportError:
     sys.path.insert(
         0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     from src.archive import config as _archive_config
+    from src.archive import work_dir_move
     from src.gui import color_field, theme, wheel_guard
     from src.i18n import tr
     from src.modules import output_profile
-    from src.utils import disk
+    from src.utils import disk, hwaccel
 
 DEFAULT_UI_SETTINGS = theme.DEFAULT_UI_SETTINGS
 
@@ -71,6 +78,37 @@ def _coerce_int(value, default):
         return int(value)
     except (TypeError, ValueError):
         return default
+
+
+# この PC の画面アダプタを 1 行で表す (PC性能判定の結果 1 行目 / ver16 resolve2 §3.1)
+#
+# レジストリから 0.2 ms で読めるため、覚えてある判定結果ではなく**いまの PC**を出す。
+def _adapter_text():
+    try:
+        adapters = hwaccel.video_adapters()
+    except Exception:                            # noqa: BLE001 (表示のために処理を止めない)
+        adapters = []
+    if not adapters:
+        return tr("(画面アダプタを読み取れませんでした)")
+    return "、".join("%s / %s" % (desc, version) for desc, version in adapters)
+
+
+# 判定結果の 2 行目を作る (ver16 resolve2 §3.1 の状態ごとの出し分け)
+#
+# **速さの倍率は出さない** (Q2)。どちらを使うかと、その理由だけを書く。
+def _probe_result_text(probe):
+    encoder = str(probe.get("encoder") or "")
+    failures = _coerce_int(probe.get("failures", 0), 0)
+    if failures >= hwaccel.FAILURE_LIMIT:
+        return tr("書き出し: CPU (GPU での書き出しが {count} 回失敗したため)", count=failures)
+    if encoder:
+        if probe.get("measured"):
+            return tr("書き出し: {encoder} (GPU を使います)", encoder=encoder)
+        # 書き出しの直前に走る自動判定は可否しか見ない (速さは測っていない)
+        return tr("書き出し: {encoder} (GPU。速さはまだ測っていません)", encoder=encoder)
+    if _coerce_int(probe.get("cpu_ms", 0), 0) > 0:
+        return tr("書き出し: CPU (この PC では GPU より CPU のほうが速く書き出せました)")
+    return tr("書き出し: CPU (この PC で使える GPU の書き出し機能が見つかりませんでした)")
 
 
 # ===== 定数定義 =====
@@ -226,9 +264,9 @@ DEFAULT_SETTINGS = {
     "general": {
         "video_directory": "",
         "opening_video": "",
-        "opening_enabled": True,
+        "opening_enabled": False,
         "ending_video": "",
-        "ending_enabled": True,
+        "ending_enabled": False,
         "output_directory": "",
         # 起動時の自動更新チェック ON/OFF (request_autoupdate.md §7)
         "auto_update_check": True,
@@ -245,9 +283,9 @@ DEFAULT_SETTINGS = {
     },
     "subtitle": {
         "language": "ja",
-        "own_subtitle_color": "",
+        "own_subtitle_color": "#ED0004",
         # テロップ役割別カラー (own_subtitle_color=配信者カラー / sub=サブ / comment=コメント)
-        "sub_subtitle_color": "#FFF100",
+        "sub_subtitle_color": "#2ABCFF",
         "comment_subtitle_color": "#FFFFFF",
         # コメント役割のテロップ先頭に付与するラベル (空文字で無効。焼き込み時のみ付与)
         # ver3 resolve11 C3: アイコン表示へ置き換えたため既定は空文字 (旧値は起動時に移行する)
@@ -256,12 +294,12 @@ DEFAULT_SETTINGS = {
         "review_enabled": True,
         "review_on_empty_skip": True,
         "speech_gate_enabled": True,
-        "speech_threshold_db": -16,
-        "speech_min_duration_sec": 0.2,
+        "speech_threshold_db": -20,
+        "speech_min_duration_sec": 1.0,
         "speech_gate_mode": "trim",
-        "speech_pad_sec": 0.1,
+        "speech_pad_sec": 0.0,
         "font_family": "Yu Gothic UI",
-        "font_size": 48,
+        "font_size": 100,
         # 追加フォント格納ディレクトリ (resolve16 §4.5)。SETTINGS_DIR 相対で解決する。
         # 既定 "fonts" = settings/fonts。全実行で共有する。
         "custom_fonts_dir": "fonts",
@@ -272,15 +310,15 @@ DEFAULT_SETTINGS = {
         "font_file_dirs": [],
         # 改行設定 (request11): BudouX による文節改行を既定とし、下限〜上限で折り返す
         "wrap_engine": "budoux",
-        "min_line_length": 15,
+        "min_line_length": 5,
         "max_line_length": 20,
         # アウトライン色 (配信者=outline_color / sub / comment)。ASS 形式 &HAABBGGRR。
-        "outline_color": "&H00000000",
-        "sub_outline_color": "&H00000000",
+        "outline_color": "&H00FFFFFF",
+        "sub_outline_color": "&H00FFFFFF",
         "comment_outline_color": "&H00000000",
-        "outline_width": 3,
+        "outline_width": 10,
         "back_color": "&H64000000",
-        "bold": False,
+        "bold": True,
         "italic": False,
         "underline": False,
         "strikeout": False,
@@ -595,7 +633,7 @@ DEFAULT_SETTINGS = {
         #   "physical"    = 従来どおり動画を実際にカットする
         # timeline.enabled=false のときは値に関わらず physical として扱う。
         "mode": "edit_points",
-        "noise_threshold_db": -30,
+        "noise_threshold_db": -27,
         "min_silence_duration_sec": 0.6,
         "fade_enabled": False,
         "fade_duration_sec": 0.05,
@@ -620,14 +658,14 @@ DEFAULT_SETTINGS = {
         # (error 20261102 R3)。詳細は _migrate_volume_metric を参照。
         "metric_migrated": False,
         "cut_min_silence_sec": 0.6,
-        "last_cut_db": -28,
+        "last_cut_db": -18,
     },
     # ラウドネス正規化 (resolve22) — YouTube 向けに音声レベルを揃える先頭工程。
     # UI には項目を出さず setting.json で管理する (§10-6)。
     "loudness": {
         "enabled": True,          # 正規化 ON/OFF (false で従来挙動)
         "target_i": -14.0,        # Integrated 目標 (LUFS) = YouTube 推奨
-        "target_tp": -1.0,        # True Peak 目標 (dBTP)
+        "target_tp": -1.5,        # True Peak 目標 (dBTP)
         "target_lra": 11.0,       # Loudness Range 目標 (LU)
         "two_pass": True,         # true=2パス測定+線形適用 (精度優先) / false=1パス dynamic
         "audio_bitrate": "192k",  # 適用パスの音声ビットレート (中間ファイル用)
@@ -1228,11 +1266,81 @@ DEFAULT_SETTINGS = {
         # 空文字のときは preset / crf をそのまま使う = 従来と完全に同一。
         "intermediate_preset": "",
         "intermediate_crf": "",
+        # FFmpeg が無進捗のまま何秒経ったら打ち切るか (0 以下で監視しない)。
+        # ffmpeg_runner.get_progress_timeout_sec が読む。既定を 0 にすると
+        # 固まった FFmpeg をいつまでも待つため、配布と同じ 600 秒を既定とする。
+        "progress_timeout_sec": 600,
         # 設定画面の「画質と速度」3 択 (resolve3 R11)。
         #   "speed" / "standard" / "quality" は保存時に preset/crf 等へ展開する。
         #   "custom" は展開せず現在値を保つ (setting.json を手で書いた値を壊さない)。
-        # 新規インストールの既定は "standard"、既存利用者は "custom" のままになる。
-        "quality_profile": "standard",
+        # 新規インストールも含めて既定は "custom"。v1.8.9 までの配布物が
+        # ずっと "custom" だったため、それを正として揃えてある (2026-12-27)。
+        "quality_profile": "custom",
+        # ハードウェア (GPU) エンコードの使い方 (ver16 resolve §4)。
+        #   "auto" : 最初の書き出しの前に 1 回だけ判定し、使えるなら使う (既定 / Q5)
+        #   "off"  : 判定もせず、従来どおり video_codec (libx264) で書き出す
+        #   その他 : "h264_qsv" のようにエンコーダ名を直接指定する (切り分け用)
+        "hardware_encode": "auto",
+        # GPU を使う範囲 (切り戻し用 / ver16 resolve §3.3)。
+        #   "all" : 中間ファイルも最終出力も GPU (既定 / Q3)
+        #   "intermediate_only" / "final_only" で片方だけに絞れる
+        "hardware_scope": "all",
+        # 判定の結果。**アプリが書く値で、手で書くものではない** (ver16 resolve §2.3)。
+        # 指紋が変わる (GPU・ドライバ・FFmpeg・アプリの更新) と測り直す。
+        "hardware_probe": {
+            "fingerprint": "",
+            "encoder": "",            # "" = CPU で書き出す
+            "checked_at": "",
+            "failures": 0,            # 実ジョブでの失敗回数 (2 回で CPU 固定 / §5)
+            # 「PC性能判定」で速さまで測ったか (ver16 resolve2 §6)。
+            # 書き出しの直前に走る自動判定は可否しか見ないため false のままになり、
+            # 設定画面には「速さはまだ測っていません」と出る (resolve2 §3.1)。
+            "measured": False,
+            # 実効の所要 (ms / 初期化を差し引いた値 / resolve2 §1.2)。
+            # **画面には出さない** (Q2)。ログと、後から環境を調べるために残す。
+            "gpu_ms": 0,
+            "cpu_ms": 0,              # 打ち切られたときは打ち切った時点の値
+        },
+        # 「PC性能判定」で速さを測るときの条件 (ver16 resolve2 §1.3 / Q7)。
+        # 2026-12-27 の実測で決めた値。素材は testsrc2 を直接流し、出力は捨てる
+        # (ディスクを汚さない)。尺を縮めるとプロセス初期化の割合が増えて精度が落ち、
+        # 伸ばすと判定の待ち時間が延びる。
+        "hardware_measure": {
+            "size": "1920x1080",      # 出力設定と揃える
+            "rate": 60,
+            "duration_sec": 10,       # 判定全体で 6〜7 秒に収まる尺
+            "timeout_sec": 180,       # 1 本あたりの打ち切り (固まる環境向けの安全弁)
+        },
+        # エンコーダごとの品質指定 (ver16 resolve §3.1)。
+        # -crf は libx264 専用のため、ハードウェアでは別のオプション名へ読み替える。
+        #   quality              : 最終出力の品質値
+        #   intermediate_quality : 中間ファイルの品質値。中間 → 焼き込みで 2 回エンコード
+        #                          されるため、**最終より締めて**世代損失を抑える (§3.3)
+        #   extra                : レート制御など、常に付ける追加オプション
+        "hardware_quality": {
+            "h264_qsv": {
+                "quality_opt": "-global_quality",
+                "quality": 20,
+                "intermediate_quality": 18,
+                "preset": "medium",
+                "extra": [],
+            },
+            "h264_nvenc": {
+                "quality_opt": "-cq",
+                "quality": 23,
+                "intermediate_quality": 20,
+                "preset": "p4",
+                "extra": ["-rc", "vbr"],
+            },
+            # AMD は検証機が無いため画質を安全側 (高め) に取る (ver16 Q6)
+            "h264_amf": {
+                "quality_opt": "-qp_i",
+                "quality": 22,
+                "intermediate_quality": 20,
+                "preset": "",
+                "extra": ["-rc", "cqp"],
+            },
+        },
     },
     # 縦動画(YouTube Shorts / TikTok)対応 (request14 / resolve14)
     # 縦検出時のみ有効。フォント/改行/配置/余白は横(subtitle)設定を上書きする。
@@ -1243,7 +1351,7 @@ DEFAULT_SETTINGS = {
         "font_size": 90,
         "min_line_length": 10,
         "max_line_length": 15,
-        "alignment": 2,
+        "alignment": 5,
         "margin_l": 40,
         "margin_r": 40,
         "margin_v": 320,
@@ -1316,7 +1424,14 @@ DEFAULT_SETTINGS = {
             # 希望画質が無いとき、利用できる最高画質へ自動で落とす (error 20260810)
             "vod_quality_fallback": True,
             "chat_source": "twitch-dl",  # コメントは twitch-dl chat json に一本化
-            "work_dir": "archive_work",  # 取得物の作業ディレクトリ (settings 相対 or 絶対)
+            # 取得データの置き場 (ver17 resolve §2.1)。
+            # 相対なら %LOCALAPPDATA%\Stretheus 基準、絶対ならそのまま
+            # (config.resolve_work_dir)。設定画面「アーカイブ」タブから変更できる。
+            "work_dir": "archive_work",
+            # 直前の置き場 (絶対パス / ver17 resolve §2.2)。
+            # 中身を移さずに置き場だけ変えたときに、旧フォルダを見失わないために覚える。
+            # 回収できた / 利用者が「残す」と決めたら空に戻す。
+            "work_dir_previous": "",
             # 取得物 (vod_*.mp4 / chat_*.json) の保持日数 (0 = 無期限 / 既定)。
             # 取得物は 1 本で 10〜25 GB になり、従来は一度も消えなかったため
             # システムドライブを数十 GB 占有していた (docs/error/fromUser/resolve.md §3-3)。
@@ -1516,21 +1631,21 @@ DEFAULT_SETTINGS = {
             # イントロは元 VOD から直接切り出すため従来は正規化を通らず、
             # 本編 (-14 LUFS) より数 dB 大きいまま流れていた。
             "match_body_level": True,
-            "buffer_sec": 1.5,          # 開始前に戻すバッファ秒数 (要望: 1.5)
+            "buffer_sec": 3.0,          # 開始前に戻すバッファ秒数 (当初の要望 1.5 → 実運用で 3.0)
             "blur_sigma": 18,           # 画面全体ブラーの強さ (gblur sigma)
             "margin_top_px": 300,       # 黒帯の上余白 (要望: 300)
             "margin_bottom_px": 300,    # 黒帯の下余白 (要望: 300)
             "box_color": "black",       # 黒色要素の色
             "box_opacity": 1.0,         # 黒色要素の不透明度 (1.0=完全不透明)
-            "title_font_family": "",    # 中央テーマのフォント (空=subtitle.font_family)
+            "title_font_family": "Arial Black",    # 中央テーマのフォント (空=subtitle.font_family)
             "title_font_size": 112,     # 中央テーマの文字サイズ (1080p 目安)
             "title_color": "#FFFFFF",   # 中央テーマの文字色
             "tag_font_family": "",      # 左上タグのフォント (空=subtitle.font_family)
-            "tag_font_size": 40,        # 左上タグの文字サイズ
+            "tag_font_size": 60,        # 左上タグの文字サイズ
             "tag_color": "#FFFFFF",     # 左上タグの文字色
-            "tag_bg_opacity": 0.45,     # 左上タグ背景の不透明度 (可読性用・0で無効)
+            "tag_bg_opacity": 0.8,     # 左上タグ背景の不透明度 (可読性用・0で無効)
             "tag_margin_l": 40,         # 左上タグの左マージン
-            "tag_margin_v": 30,         # 左上タグの上マージン
+            "tag_margin_v": 20,         # 左上タグの上マージン
             "mute_intro": False,        # イントロ 1.5 秒の音声を無音化するか
         },
     },
@@ -1674,7 +1789,7 @@ DEFAULT_SETTINGS = {
     # 設定画面に出すのは「使うかどうか」と見え方だけで、モデルやしきい値は出さない。
     "blur": {
         # 機能の有効化。false のとき追従もボタン表示も一切行わない
-        "enabled": False,
+        "enabled": True,
         # ぼかしの編集 UI (Timeline 編集画面の「ぼかし...」ボタンと右クリックの項目) を
         # 出すか。false でも enabled が true なら焼き込みはそのまま走る。
         # 「まだ利用者に触らせない」ために既定は false とし、設定画面にも出さない。
@@ -1985,6 +2100,52 @@ DEFAULT_SETTINGS = {
     # 既定の実体は src/gui/theme.py が持つ (デザイントークンの唯一の出どころ)。
     # ui.theme = "system" で従来の Qt 既定へ完全に戻せる。
     "ui": copy.deepcopy(DEFAULT_UI_SETTINGS),
+    # 初回起動チュートリアル (ver15 resolve §2 / §8)。
+    # 進行状態 (state) もここに持つ。別ファイルを作らないのは、設定の出どころを
+    # 増やさないため (インストーラは更新時に setting.json を退避・復元する)。
+    # state の書き込みは src/gui/tutorial/state.py に閉じ、ファイルを読み直して
+    # この節だけ差し替える (他の画面の保存で巻き戻らないように / resolve §2.4)。
+    "tutorial": {
+        "enabled": True,              # false で機能ごと無効 (自動起動も設定タブも出さない)
+        "auto_start": True,           # 初回の自動起動
+        "version": 1,                 # 章立ての版 (上げると「新しい章がある」判定に使える)
+        "manual_url": "",             # 取説の URL。空ならリンクを出さない (ver15 Q13)
+        "state": {
+            "wizard_done": False,     # ウィザードを最後まで見たか
+            "skipped": False,         # スキップで降りたか (真のあいだ自動では出さない)
+            "done_chapters": [],      # 完了した章 ID
+            "pending_chapters": [],   # 予約した章 ID (その画面が開いたら出す)
+            "seen_version": 0,        # 最後に見た version
+        },
+        # 章ごとの ON/OFF (配布後に困った章だけ切れるようにする)
+        "chapters": {
+            "clip": True,
+            "archive": True,
+            "settings": True,
+            "timeline": True,
+            "archive_timeline": True,
+        },
+        # コーチマーク (本物の画面を暗転し、説明する部品だけ穴を空ける)
+        "overlay": {
+            "dim_opacity": 0.55,          # 穴の外側の暗転の濃さ
+            "hole_padding_px": 8,         # 対象の矩形へ足す余白
+            "hole_radius_px": 10,         # 穴の角丸
+            "bubble_width_px": 360,       # 吹き出しの幅
+            "bubble_margin_px": 16,       # 吹き出しと穴・窓枠との間隔
+            "follow_interval_ms": 200,    # 対象の位置を測り直す間隔
+            "target_wait_ms": 2000,       # これから開く画面を待てる時間 (§5.3)
+            "advance_keys": ["Return", "Enter", "Right"],
+            "skip_key": "Escape",
+        },
+        # 初回ウィザード
+        "wizard": {
+            "width_px": 720,
+            "height_px": 520,
+            "login_timeout_sec": 180,
+            # 保存先が空のときに候補として見せる相対パス (利用者の動画フォルダ基準)
+            "suggest_project_subdir": "Stretheus/projects",
+        },
+    },
 }
 
 # スタイル定数
@@ -1998,6 +2159,10 @@ INPUT_FIELD_MIN_WIDTH = 160
 # カラー欄の最小幅 (ver3 resolve4 §5.6-1)。役割別の 3 色を横 1 行へ並べるため、
 # INPUT_FIELD_MIN_WIDTH より狭くする。書式が違うと必要幅も違うためグループごとに持つ。
 COLOR_FIELD_MIN_WIDTH = 104          # HTML #RRGGBB (7 文字 / 実測 102px)
+# 余白 (左/右/下) の欄の最小幅。数値 3 桁が入ればよい。
+# INPUT_FIELD_MIN_WIDTH を使うと 3 つで 480px を超え、字幕タブの左の組だけが
+# 右の組の倍の幅になってしまう。
+MARGIN_FIELD_MIN_WIDTH = 56
 OUTLINE_COLOR_FIELD_MIN_WIDTH = 140  # ASS &HAABBGGRR (10 文字 / 実測 138px)
 # 役割別カラーの並び順と表示名 (テロップ/アウトラインで共通)
 COLOR_ROLE_LABELS = ("配信者", "サブ", "コメント")
@@ -2084,6 +2249,10 @@ def _normalize_legacy_values(merged):
     if _fill_blur_nested_defaults(merged):
         changed = True
     if _fill_archive_nested_defaults(merged):
+        changed = True
+    if _fill_tutorial_nested_defaults(merged):
+        changed = True
+    if _fill_ffmpeg_nested_defaults(merged):
         changed = True
     if _migrate_ripple_delete(merged):
         changed = True
@@ -2282,6 +2451,20 @@ def _fill_archive_nested_defaults(merged):
     return _fill_nested_defaults(merged, "archive")
 
 
+# tutorial セクションの入れ子 (state / chapters / overlay / wizard) も補完する
+# (ver15 resolve §2.3)。進行状態 (state) がこの入れ子にあるため、
+# ここを補完しないと**章が増えても古い setting.json には現れない**。
+def _fill_tutorial_nested_defaults(merged):
+    return _fill_nested_defaults(merged, "tutorial")
+
+
+# ffmpeg セクションの入れ子 (hardware_probe / hardware_quality) も補完する
+# (ver16 resolve §4)。ここを補完しないと、更新で入った既存利用者の setting.json に
+# GPU 関連のキーがまったく現れない (ver15 の tutorial.state と同じ落とし穴)。
+def _fill_ffmpeg_nested_defaults(merged):
+    return _fill_nested_defaults(merged, "ffmpeg")
+
+
 # 指定セクションの入れ子辞書について、欠落キーを既定で再帰的に補完する。
 # _merge_with_defaults はセクション単位の浅いマージのため、入れ子辞書はユーザー値で
 # まるごと置き換わり、新バージョンで増えたキーが setting.json へ現れない。
@@ -2405,9 +2588,182 @@ def _has_new_keys(data, merged):
     return False
 
 
+# setting.json へ書き出す (保存の出口はこの 1 か所だけにする)
+def _write_settings_file(payload):
+    os.makedirs(SETTINGS_DIR, exist_ok=True)
+    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
+        json.dump(payload, f, ensure_ascii=False, indent=4)
+
+
+# チュートリアルの進行状態だけをファイル側の現行値へ戻す (ver15 resolve §2.4 / D3)。
+#
+# 進行状態は「章が終わった瞬間」に save_tutorial_state() が書く。ところが設定画面や
+# Timeline 編集画面は**自分が読み込んだ settings を丸ごと**保存するため、
+# 画面を開いたままチュートリアルが進むと、画面が持つ古い state で巻き戻ってしまう
+# (ver11 resolve2 R2 の出力キャンバスの焼き付きと同じ形の事故)。
+# 守りを保存の出口へ寄せることで、save_settings を呼ぶ画面が増えても再発しない。
+#
+# 進行状態 (tutorial.state) だけを対象にし、tutorial.auto_start などの
+# 「利用者が設定画面で変える値」は通常どおり保存させる。
+def _keep_tutorial_state_from_file(payload):
+    if not isinstance(payload, dict):
+        return payload
+    tutorial = payload.get("tutorial")
+    if not isinstance(tutorial, dict) or "state" not in tutorial:
+        return payload              # 進行状態を持たない保存要求は素通し
+    stored = _read_settings_file()
+    if not isinstance(stored, dict):
+        return payload              # ファイルが無い/壊れている初回はそのまま書く
+    stored_tutorial = stored.get("tutorial")
+    if not isinstance(stored_tutorial, dict):
+        return payload
+    stored_state = stored_tutorial.get("state")
+    if not isinstance(stored_state, dict) or stored_state == tutorial.get("state"):
+        return payload              # 同じなら複製しない
+    cleaned = copy.deepcopy(payload)
+    cleaned["tutorial"]["state"] = copy.deepcopy(stored_state)
+    return cleaned
+
+
+# GPU の判定結果だけをファイル側の現行値へ戻す (ver16 resolve §2.4)。
+#
+# 理由はチュートリアルの進行状態とまったく同じ。判定は「最初の書き出しの直前」に走るため、
+# 設定画面や Timeline 編集画面を開いたまま書き出すと、画面が持つ古い settings の保存で
+# 判定結果が消え、次の書き出しでまた 1〜2 秒かけて測り直すことになる。
+#
+# 対象は ffmpeg.hardware_probe だけ。hardware_encode のように
+# 「利用者が設定画面で変える値」は通常どおり保存させる。
+def _keep_hardware_probe_from_file(payload):
+    if not isinstance(payload, dict):
+        return payload
+    ffmpeg = payload.get("ffmpeg")
+    if not isinstance(ffmpeg, dict) or "hardware_probe" not in ffmpeg:
+        return payload              # 判定結果を持たない保存要求は素通し
+    stored = _read_settings_file()
+    if not isinstance(stored, dict):
+        return payload              # ファイルが無い/壊れている初回はそのまま書く
+    stored_ffmpeg = stored.get("ffmpeg")
+    if not isinstance(stored_ffmpeg, dict):
+        return payload
+    stored_probe = stored_ffmpeg.get("hardware_probe")
+    if not isinstance(stored_probe, dict) or stored_probe == ffmpeg.get("hardware_probe"):
+        return payload              # 同じなら複製しない
+    cleaned = copy.deepcopy(payload)
+    cleaned["ffmpeg"]["hardware_probe"] = copy.deepcopy(stored_probe)
+    return cleaned
+
+
+# GPU の判定結果だけを setting.json へ書く (ver16 resolve §2.4)。
+#
+# ファイルを読み直して ffmpeg.hardware_probe を差し替えて書くため、
+# 画面が持つ古い設定で他の節を巻き戻すことがない。
+# 書き込みに失敗しても例外は投げない (判定の失敗で書き出しを止めない)。
+def save_hardware_probe(probe):
+    if not isinstance(probe, dict):
+        return False
+    data = _read_settings_file()
+    if not isinstance(data, dict):
+        data = copy.deepcopy(DEFAULT_SETTINGS)
+    ffmpeg = data.get("ffmpeg")
+    if not isinstance(ffmpeg, dict):
+        ffmpeg = copy.deepcopy(DEFAULT_SETTINGS["ffmpeg"])
+        data["ffmpeg"] = ffmpeg
+    ffmpeg["hardware_probe"] = copy.deepcopy(probe)
+    try:
+        _write_settings_file(data)
+    except OSError:
+        _logger.warning("GPU の判定結果を保存できませんでした", exc_info=True)
+        return False
+    return True
+
+
+# チュートリアルの進行状態だけを setting.json へ書く (ver15 resolve §2.4)。
+#
+# ファイルを読み直して tutorial.state を差し替えて書くため、
+# 画面が持つ古い設定で他の節を巻き戻すことがない。
+# 書き込みに失敗しても例外は投げない (チュートリアルの失敗でアプリを止めない)。
+def save_tutorial_state(state):
+    if not isinstance(state, dict):
+        return False
+    data = _read_settings_file()
+    if not isinstance(data, dict):
+        data = copy.deepcopy(DEFAULT_SETTINGS)
+    tutorial = data.get("tutorial")
+    if not isinstance(tutorial, dict):
+        tutorial = copy.deepcopy(DEFAULT_SETTINGS["tutorial"])
+        data["tutorial"] = tutorial
+    tutorial["state"] = copy.deepcopy(state)
+    try:
+        _write_settings_file(data)
+    except OSError:
+        _logger.warning("チュートリアルの進行状態を保存できませんでした", exc_info=True)
+        return False
+    return True
+
+
+# 保存先 3 つだけを setting.json へ書く (ver15 resolve §6.3 / 初回ウィザード)
+#
+# ファイルを読み直して該当キーだけ差し替える。ウィザードが開いているあいだに
+# 設定画面を開いていても、互いの古い値で上書きし合わない。
+# 渡さなかった (None の) 欄は触らない。書き込みに失敗しても例外は投げない。
+#
+# 置き場は設定画面の一般タブと**同じキー**である (D1)。
+#   project_dir: timeline.project_dir / output_dir: general.output_directory
+#   work_dir   : general.work_directory
+#
+# 取得データの置き場 (archive.download.work_dir) もここから書く
+# (ver17 resolve 追補 / 2026-12-29 の報告)。利用者にとって一番大きいのはこれで、
+# ウィザードで保存先を決めたのに VOD だけ C: へ行く、という取り違えが起きていた。
+#   archive_work_dir         : archive.download.work_dir (normalize_for_save 済みの値)
+#   archive_work_dir_previous: archive.download.work_dir_previous (旧置き場の記憶)
+#   legacy_cache_checked     : archive.download.legacy_cache_checked (回収を尋ね直す)
+def save_directory_settings(project_dir=None, output_dir=None, work_dir=None,
+                            archive_work_dir=None, archive_work_dir_previous=None,
+                            legacy_cache_checked=None):
+    data = _read_settings_file()
+    if not isinstance(data, dict):
+        data = copy.deepcopy(DEFAULT_SETTINGS)
+    general = data.get("general")
+    if not isinstance(general, dict):
+        general = {}
+        data["general"] = general
+    timeline = data.get("timeline")
+    if not isinstance(timeline, dict):
+        timeline = {}
+        data["timeline"] = timeline
+    if project_dir is not None:
+        timeline["project_dir"] = str(project_dir).strip()
+    if output_dir is not None:
+        general["output_directory"] = str(output_dir).strip()
+    if work_dir is not None:
+        general["work_directory"] = str(work_dir).strip()
+    # 取得データの置き場 (archive 節)。渡されたキーだけ差し替える。
+    if (archive_work_dir is not None or archive_work_dir_previous is not None
+            or legacy_cache_checked is not None):
+        archive = data.get("archive")
+        if not isinstance(archive, dict):
+            archive = {}
+            data["archive"] = archive
+        download = archive.get("download")
+        if not isinstance(download, dict):
+            download = {}
+            archive["download"] = download
+        if archive_work_dir is not None:
+            download["work_dir"] = str(archive_work_dir).strip()
+        if archive_work_dir_previous is not None:
+            download["work_dir_previous"] = str(archive_work_dir_previous).strip()
+        if legacy_cache_checked is not None:
+            download["legacy_cache_checked"] = bool(legacy_cache_checked)
+    try:
+        _write_settings_file(data)
+    except OSError:
+        _logger.warning("保存先を保存できませんでした", exc_info=True)
+        return False
+    return True
+
+
 # 設定をsetting.jsonに保存する
 def save_settings(settings):
-    os.makedirs(SETTINGS_DIR, exist_ok=True)
     # 実行時だけの出力キャンバス解決値を保存しない (ver11 resolve2 R2)。
     #
     # パイプラインは apply_canvas_to_settings で解決値を**実行用コピー**へ書き戻し、
@@ -2418,8 +2774,11 @@ def save_settings(settings):
     #
     # 守りを保存の出口 1 か所へ寄せることで、save_settings を呼ぶ画面が増えても再発しない。
     payload = output_profile.without_runtime_canvas(settings)
-    with open(SETTINGS_FILE, "w", encoding="utf-8") as f:
-        json.dump(payload, f, ensure_ascii=False, indent=4)
+    # 同じ理由で、チュートリアルの進行状態はファイル側の現行値を採る (ver15 D3)
+    payload = _keep_tutorial_state_from_file(payload)
+    # GPU の判定結果も同じ (ver16 §2.4)
+    payload = _keep_hardware_probe_from_file(payload)
+    _write_settings_file(payload)
 
 
 # 同梱物のライセンス表記フォルダを解決する (ver5 resolve2 §5.10.3)
@@ -2462,6 +2821,40 @@ def register_fonts_in_dir(fonts_dir):
             QFontDatabase.addApplicationFont(os.path.join(fonts_dir, name))
 
 
+# 取得データの置き場を移すワーカー (ver17 resolve §4.3)
+#
+# 10〜25 GB のコピーになるため、画面のスレッドでは走らせない。
+# 実処理は Qt 非依存の work_dir_move が持ち、ここは進捗と中止の橋渡しだけを行う。
+# 進捗は**百分率**で送る (バイト数は 2GB を超えると Signal(int) に収まらない)。
+class _WorkDirMoveWorker(QThread):
+    progress = Signal(int, str)         # 進捗 (0〜100) / 処理中のファイル名
+    done = Signal(dict)                 # move_contents の結果
+
+    def __init__(self, old_dir, new_dir, plan, parent=None):
+        super().__init__(parent)
+        self._old_dir = old_dir
+        self._new_dir = new_dir
+        self._plan = plan
+        self._cancelled = False
+
+    # 中止を頼む (フラグを立てるだけ。巻き戻しはワーカー側が行う)
+    def cancel(self):
+        self._cancelled = True
+
+    def run(self):
+        result = work_dir_move.move_contents(
+            self._old_dir, self._new_dir,
+            progress=self._emit_progress,
+            is_cancelled=lambda: self._cancelled,
+            plan=self._plan)
+        self.done.emit(result)
+
+    # 済みバイト数を百分率へ直して送る (全体が 0 のときは 100% 扱い)
+    def _emit_progress(self, done_bytes, total_bytes, name):
+        percent = 100 if total_bytes <= 0 else int(done_bytes * 100 / total_bytes)
+        self.progress.emit(percent, name)
+
+
 # 設定画面ウィンドウクラス
 class SettingsWindow(QWidget):
 
@@ -2474,8 +2867,18 @@ class SettingsWindow(QWidget):
     closed = Signal()
 
     # 初期化処理
-    def __init__(self):
+    # is_busy: 「いま処理が走っているか」を返す呼び出し可能オブジェクト (任意)。
+    #   取得・採点の最中に取得データの置き場を変えると、書いている途中のファイルが
+    #   行方不明になる。設定画面は実行中かどうかを自分では知らないため、
+    #   呼び出し側 (MainWindow) から受け取る (ver17 resolve §4.6 / Q1)。
+    #   渡されないときは「走っていない」とみなす (単独起動・テスト用)。
+    def __init__(self, is_busy=None):
         super().__init__()
+        self._is_busy = is_busy
+        # 保存時に書き込む archive.download の控え (ver17 resolve §4)。
+        # None = 読み込んだ値のまま運ぶ。置き場を変えたときだけ値が入る。
+        self._pending_work_dir_previous = None
+        self._pending_legacy_cache_checked = None
         self.setWindowTitle(tr(WINDOW_TITLE))
         self.resize(WINDOW_WIDTH, WINDOW_HEIGHT)
         # ガラスモーフィズムの背景を敷く (resolve3 §3-2)。QSS はアプリ全体へ
@@ -2489,6 +2892,8 @@ class SettingsWindow(QWidget):
         self.ending_edit = None
         self.ending_enabled_check = None
         self.output_dir_edit = None
+        # プロジェクト保存先 (timeline.project_dir / ver15 resolve D1)
+        self.project_dir_edit = None
         # 自動更新チェック ON/OFF (request_autoupdate.md)
         self.auto_update_check_check = None
         # ラウドネス正規化 (YouTube 向け音量調節) ON/OFF (ver9 request1)
@@ -2519,6 +2924,7 @@ class SettingsWindow(QWidget):
         # フォント関係ウィジェット参照
         self.font_size_edit = None
         self.font_family_combo = None
+        self.font_add_button = None
         # フォントプレビュー欄 (選択中フォントでサンプル文字を描画 / resolve16 §4.1)
         self.font_preview_label = None
         # 改行設定 (request11): 方式コンボ / 下限・上限文字数
@@ -2553,6 +2959,9 @@ class SettingsWindow(QWidget):
         self.vertical_margin_l_edit = None
         self.vertical_margin_r_edit = None
         self.vertical_margin_v_edit = None
+        # アーカイブ切り抜き: 取得データの置き場 (ver17 resolve §3.1)
+        self.archive_work_dir_edit = None
+        self.archive_work_dir_note = None
         # アーカイブ切り抜き: テーマ・イントロカード ウィジェット参照 (resolve19 §5)
         self.intro_enabled_check = None
         self.intro_buffer_sec_edit = None
@@ -2589,6 +2998,10 @@ class SettingsWindow(QWidget):
         self._add_setting_tabs()
         # 先頭 (「一般」) タブ選択時のみペイン左上を四角にする (resolve4 S1)
         theme.bind_tab_pane_corner(self.tabs)
+        # タブを開いた機会に重い実測を行う (ver17 resolve §3.1)。
+        # タブを作り直す retranslate のあとで二重に繋がないよう、ここで 1 度だけ繋ぐ
+        # (self.tabs 自体は作り直さないため、この接続は貼り替えなくてよい)。
+        self.tabs.currentChanged.connect(self._on_tab_changed)
         root_layout.addWidget(self.tabs)
 
         # 保存ボタン (全タブ共通・タブ外に配置)
@@ -2600,12 +3013,63 @@ class SettingsWindow(QWidget):
         button_layout.addWidget(self.save_button)
         root_layout.addLayout(button_layout)
 
+        self._register_tutorial_targets()
+
+    # チュートリアルが指し示す部品を名前で登録する (ver15 resolve §3.1 / S2)。
+    #
+    # 登録するだけで見た目も挙動も変わらない。言語切替はタブを作り直すため
+    # (retranslate)、そのあとにも呼び直して登録を新しいウィジェットへ差し替える。
+    #
+    # import を関数の中で行うのは循環参照を避けるためである (_build_account_tab と同じ)。
+    # src.gui.tutorial は進行状態のために settings_window を読むので、
+    # モジュールの先頭で読むと互いに読み合いになる。
+    def _register_tutorial_targets(self):
+        from ..gui.tutorial import registry as tutorial_registry  # noqa: PLC0415
+
+        tutorial_registry.register_targets({
+            "settings.window": self,
+            "settings.tabs": self.tabs,
+            "settings.tab_bar": self.tabs.tabBar(),
+            "settings.save_button": self.save_button,
+            # 一般タブ: 保存先 (ウィザードで決めた値の確認先)
+            "settings.general.output_dir": self.output_dir_edit,
+            "settings.general.work_dir": self.work_dir_edit,
+            "settings.general.project_dir": self.project_dir_edit,
+            # アーカイブタブ: 取得データの置き場 (ver17 resolve §3.2)。
+            # 章に段は増やしていないが、指し示す先としては登録しておく
+            # (「どこを直せばよいか」の案内から参照できるようにするため)。
+            "settings.archive.work_dir": self.archive_work_dir_edit,
+            # 字幕タブ: 一括の文字色 (役割ごとに 3 欄) とフォント追加。
+            # 3 欄は横 1 行の QHBoxLayout に入っており、レイアウトには矩形が無い。
+            # そのため欄ごとに登録し、穴は 3 つをまとめた範囲で空ける。
+            "settings.subtitle.color_edit": self.color_edit,
+            "settings.subtitle.sub_color_edit": self.sub_color_edit,
+            "settings.subtitle.comment_color_edit": self.comment_color_edit,
+            "settings.subtitle.font_combo": self.font_family_combo,
+            "settings.subtitle.font_add": self.font_add_button,
+        })
+
+    # タブが切り替わった (ver17 resolve §3.1)
+    #
+    # アーカイブタブを開いた機会に、取得データの量 (os.listdir を伴う実測) を測り直す。
+    # 言語切替のタブ作り直しの途中でも飛んでくるため、ウィジェットが揃っているか必ず見る。
+    def _on_tab_changed(self, index):
+        page = getattr(self, "_archive_page", None)
+        if page is None or self.tabs.widget(index) is not page:
+            return
+        if getattr(self, "archive_work_dir_note", None) is None:
+            return
+        self._update_archive_work_dir_note(measure=True)
+
     # タブを並べる (構築と言語切替の双方から使う / ver8 resolve §5)
     def _add_setting_tabs(self):
         self.tabs.addTab(self._build_general_tab(), tr("一般"))
         self.tabs.addTab(self._build_subtitle_tab(), tr("字幕"))
         self.tabs.addTab(self._build_vertical_tab(), tr("縦動画"))
-        self.tabs.addTab(self._build_archive_tab(), tr("アーカイブ"))
+        # アーカイブタブを開いたときに取得物の量を測り直す (ver17 resolve §3.1)。
+        # 打鍵のたびには測らないため、開いた瞬間だけ実測する機会を作る。
+        self._archive_page = self._build_archive_tab()
+        self.tabs.addTab(self._archive_page, tr("アーカイブ"))
         # ぼかしタブは blur.ui_enabled のときだけ**並べる** (Timeline 編集画面の
         # 「ぼかし...」ボタンと同じ元栓)。false のとき利用者から触れる口を無くす。
         #
@@ -2617,6 +3081,29 @@ class SettingsWindow(QWidget):
         if self._blur_ui_enabled():
             self.tabs.addTab(self._blur_tab, tr("ぼかし"))
         self.tabs.addTab(self._build_account_tab(), tr("アカウント"))
+        # チュートリアル (ver15 resolve §7)。アカウントの次へ置く。
+        # tutorial.enabled が false のときは**タブごと出さない** (機能の元栓)。
+        self._tutorial_tab = self._build_tutorial_tab()
+        # チュートリアルの章が「このタブ」を指せるよう、並び順を覚えておく。
+        # ぼかしタブの有無で番号が動くため、章の定義には書けない (ver15 §5.4)。
+        self._tutorial_tab_index = -1
+        if self._tutorial_tab is not None:
+            self._tutorial_tab_index = self.tabs.addTab(
+                self._tutorial_tab, tr("チュートリアル"))
+
+    # チュートリアルタブを作る (機能ごと無効なら None)
+    def _build_tutorial_tab(self):
+        from ..gui.tutorial import registry as tutorial_registry   # noqa: PLC0415
+        from ..gui.tutorial import state as tutorial_state         # noqa: PLC0415
+        from ..gui.tutorial.settings_tab import TutorialSettingsTab  # noqa: PLC0415
+
+        settings = getattr(self, "_loaded_settings", None) or load_settings()
+        if not tutorial_state.is_enabled(settings):
+            return None
+        tab = TutorialSettingsTab(settings, parent=self)
+        # C3 段 6 (「このチュートリアルはここからやり直せる」) が指す先
+        tutorial_registry.register("settings.tab.tutorial", tab)
+        return tab
 
         # ドロップダウンと数値入力をホイールで変えられなくする (error 20261122)。
         #
@@ -2668,6 +3155,8 @@ class SettingsWindow(QWidget):
         account_tab.retranslate()
         self.tabs.setCurrentIndex(max(0, min(current, self.tabs.count() - 1)))
         self._load_to_ui(pending)
+        # 作り直したウィジェットへ登録を差し替える (古い参照は弱参照なので残らない)
+        self._register_tutorial_targets()
 
     # 「アカウント」タブを構築する (ver5 resolve §5.6 R13)
     # ログイン状態・残高・履歴・サブスク導線。ポイントの実体はメイン画面が作った
@@ -2719,6 +3208,24 @@ class SettingsWindow(QWidget):
         self.output_dir_edit = QLineEdit()
         grid.addWidget(self._make_column_label("出力ディレクトリ"), row, 0)
         grid.addLayout(self._make_dir_picker(self.output_dir_edit), row, 1)
+        row += 1
+
+        # プロジェクト保存先 (ver15 resolve D1)
+        # これまで timeline.project_dir はキーだけで画面に無く、空のままだと
+        # 取得した VOD の隣 (archive_work) にプロジェクトが積もっていた。
+        # 初回チュートリアルがこの欄と同じキーへ書くため、欄を画面にも出す
+        # (ウィザードだけが書ける隠し設定を作らない)。
+        self.project_dir_edit = QLineEdit()
+        self.project_dir_edit.setPlaceholderText(
+            tr("空の場合は出力ディレクトリ (それも空なら入力動画と同じ場所) に保存します"))
+        grid.addWidget(self._make_column_label("プロジェクト保存先"), row, 0)
+        grid.addLayout(self._make_dir_picker(self.project_dir_edit), row, 1)
+        row += 1
+
+        # 「続きから」の一覧はこのフォルダを走査する (project_io の extra_dirs)
+        grid.addWidget(self._make_note_label(
+            tr("編集の途中を保存する場所です。ここに入れたものが「続きから」の一覧に出ます")),
+            row, 1)
         row += 1
 
         # 作業フォルダ (docs/error/fromUser/resolve.md §6-5)
@@ -2784,6 +3291,52 @@ class SettingsWindow(QWidget):
         grid.addWidget(self.output_note, row, 1)
         row += 1
 
+        # ===== PC性能判定 (ver16 resolve2 §3) =====
+        # CPU と GPU のどちらが速く書き出せるかを実際に測る。判定結果は
+        # 「保存」とは別にその場で setting.json へ書く (§4 / save_hardware_probe)。
+        self.hardware_probe_button = QPushButton(tr("PC性能判定を実行"))
+        self.hardware_probe_button.clicked.connect(self._run_hardware_probe)
+        self.hardware_checked_at = self._make_note_label("")
+        probe_row = QHBoxLayout()
+        probe_row.setContentsMargins(0, 0, 0, 0)
+        probe_row.addWidget(self.hardware_probe_button)
+        probe_row.addWidget(self.hardware_checked_at)
+        probe_row.addStretch(1)
+        grid.addWidget(self._make_column_label("PC性能判定"), row, 0)
+        grid.addLayout(probe_row, row, 1)
+        row += 1
+        # 結果の 2 行 (この PC / 書き出し)。状態ごとに出し分ける (§3.1)
+        self.hardware_device_note = self._make_note_label("")
+        grid.addWidget(self.hardware_device_note, row, 1)
+        row += 1
+        self.hardware_result_note = self._make_note_label("")
+        grid.addWidget(self.hardware_result_note, row, 1)
+        row += 1
+
+        # GPU で書き出す (auto / off / エンコーダの直接指定 / Q4)。
+        # setting.json を手で書かずに切り戻せる口として出す。
+        self.hardware_auto_radio = QRadioButton(tr("自動"))
+        self.hardware_off_radio = QRadioButton(tr("使わない"))
+        self.hardware_fixed_radio = QRadioButton(tr("指定する"))
+        self.hardware_encoder_combo = QComboBox()
+        self.hardware_mode_group = QButtonGroup(self)
+        for button in (self.hardware_auto_radio, self.hardware_off_radio,
+                       self.hardware_fixed_radio):
+            self.hardware_mode_group.addButton(button)
+        self.hardware_fixed_radio.toggled.connect(
+            self.hardware_encoder_combo.setEnabled)
+        self.hardware_encoder_combo.setEnabled(False)
+        hardware_row = QHBoxLayout()
+        hardware_row.setContentsMargins(0, 0, 0, 0)
+        hardware_row.addWidget(self.hardware_auto_radio)
+        hardware_row.addWidget(self.hardware_off_radio)
+        hardware_row.addWidget(self.hardware_fixed_radio)
+        hardware_row.addWidget(self.hardware_encoder_combo)
+        hardware_row.addStretch(1)
+        grid.addWidget(self._make_column_label("GPU で書き出す"), row, 0)
+        grid.addLayout(hardware_row, row, 1)
+        row += 1
+
         # ===== 音量調節 (loudness) =====
         # YouTube 向けラウドネス正規化 ON/OFF (ver9 request1)。
         # クリップ用・アーカイブ用の両方が loudness.enabled を見るため、
@@ -2835,72 +3388,92 @@ class SettingsWindow(QWidget):
         grid = QGridLayout()
         grid.setHorizontalSpacing(12)
         grid.setVerticalSpacing(8)
+        # 1 行に「項目名 + 入力欄」を 2 組ならべる 4 列構成 (縦が長くなりすぎるため)。
+        # 入力欄の 2 列 (1 と 3) だけを均等に伸ばし、項目名の列は文言ぶんに留める。
+        grid.setColumnStretch(1, 1)
+        grid.setColumnStretch(3, 1)
+
+        # 項目名ラベルの幅を覚えておき、最後に左右を揃える (下の setColumnMinimumWidth)
+        label_widths = []
+
+        def column_label(text):
+            label = self._make_column_label(text)
+            label_widths.append(label.minimumWidth())
+            return label
+
+        # 1 組を置く。col は 0 (左組) か 2 (右組)。
+        # widget には QWidget と QLayout のどちらも渡せる (色欄などは横並びの入れ物)。
+        def place(row, col, label, widget):
+            grid.addWidget(column_label(label), row, col)
+            if isinstance(widget, QWidget):
+                grid.addWidget(widget, row, col + 1)
+            else:
+                grid.addLayout(widget, row, col + 1)
+
+        # 中身が横に広いものは行いっぱいを使う
+        # (テロップカラー / プレビュー / アウトラインカラー / 装飾 の 4 つ)。
+        def place_wide(row, label, widget):
+            grid.addWidget(column_label(label), row, 0)
+            if isinstance(widget, QWidget):
+                grid.addWidget(widget, row, 1, 1, 3)
+            else:
+                grid.addLayout(widget, row, 1, 1, 3)
+
         row = 0
 
-        # テロップ生成 ON/OFF (要件②)
+        # テロップ生成 ON/OFF (要件②) / 字幕編集画面 ON/OFF
+        # 字幕編集画面は GUI ランチャ実行時のみ有効 (CLI 実行では画面は出ない)
         self.subtitle_enabled_check = QCheckBox(tr("テロップ生成を有効にする"))
-        grid.addWidget(self._make_column_label("テロップ生成"), row, 0)
-        grid.addWidget(self.subtitle_enabled_check, row, 1)
-        row += 1
-
-        # 字幕編集画面 ON/OFF (GUI ランチャ実行時のみ有効。CLI 実行では画面は出ない)
         self.review_enabled_check = QCheckBox(tr("焼き込み前に字幕編集画面を開く"))
-        grid.addWidget(self._make_column_label("字幕編集"), row, 0)
-        grid.addWidget(self.review_enabled_check, row, 1)
+        place(row, 0, "テロップ生成", self.subtitle_enabled_check)
+        place(row, 2, "字幕編集", self.review_enabled_check)
         row += 1
 
         # ===== 発話検出 (テロップ表示の絞り込み) =====
         # 無音カット閾値とは別に、テロップを表示する発話区間を判定する閾値群
-        # 発話検出 ON/OFF
-        self.speech_gate_enabled_check = QCheckBox(tr("発話区間のみテロップを表示する"))
-        grid.addWidget(self._make_column_label("発話検出"), row, 0)
-        grid.addWidget(self.speech_gate_enabled_check, row, 1)
-        row += 1
-
+        # 発話検出 ON/OFF と、発話区間検出の最小無音長 (float)
+        #
         # 発話検出閾値(dB) は resolve7 により UI から削除。
         # テロップの発話絞り込みは無効化され、無音カットの単一閾値へ一本化された。
-
-        # 発話区間検出の最小無音長 (float)
+        self.speech_gate_enabled_check = QCheckBox(tr("発話区間のみテロップを表示する"))
         self.speech_min_duration_edit = QLineEdit()
         self.speech_min_duration_edit.setPlaceholderText(tr(PLACEHOLDER_SPEECH_MIN_DURATION))
         self.speech_min_duration_edit.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
-        grid.addWidget(self._make_column_label("発話最小無音長(秒)"), row, 0)
-        grid.addWidget(self.speech_min_duration_edit, row, 1)
+        place(row, 0, "発話検出", self.speech_gate_enabled_check)
+        place(row, 2, "発話最小無音長(秒)", self.speech_min_duration_edit)
         row += 1
 
-        # 絞り込み方式 (ドロップダウン: value/text 分離)
+        # 絞り込み方式 (ドロップダウン: value/text 分離) と 表示区間の前後パディング (float)
         self.speech_gate_mode_combo = self._make_value_combo(SPEECH_GATE_MODE_OPTIONS)
-        grid.addWidget(self._make_column_label("絞り込み方式"), row, 0)
-        grid.addWidget(self.speech_gate_mode_combo, row, 1)
-        row += 1
-
-        # 表示区間の前後パディング (float)
         self.speech_pad_edit = QLineEdit()
         self.speech_pad_edit.setPlaceholderText(tr(PLACEHOLDER_SPEECH_PAD))
         self.speech_pad_edit.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
-        grid.addWidget(self._make_column_label("前後パディング(秒)"), row, 0)
-        grid.addWidget(self.speech_pad_edit, row, 1)
+        place(row, 0, "絞り込み方式", self.speech_gate_mode_combo)
+        place(row, 2, "前後パディング(秒)", self.speech_pad_edit)
         row += 1
 
         # ===== 音声認識 (Whisper) 実行環境 =====
-        # 実行デバイス (CUDA 不使用方針により CPU のみ / resolve8.md)
+        # 実行デバイス (CUDA 不使用方針により CPU のみ / resolve8.md) と 計算精度 (auto: int8)
         self.whisper_device_combo = self._make_value_combo(WHISPER_DEVICE_OPTIONS)
-        grid.addWidget(self._make_column_label("実行デバイス"), row, 0)
-        grid.addWidget(self.whisper_device_combo, row, 1)
-        row += 1
-
-        # 計算精度 (auto: CPU 実行のため int8)
         self.whisper_compute_type_combo = self._make_value_combo(WHISPER_COMPUTE_TYPE_OPTIONS)
-        grid.addWidget(self._make_column_label("計算精度"), row, 0)
-        grid.addWidget(self.whisper_compute_type_combo, row, 1)
+        place(row, 0, "実行デバイス", self.whisper_device_combo)
+        place(row, 2, "計算精度", self.whisper_compute_type_combo)
         row += 1
 
-        # 字幕言語
+        # 字幕言語 と 改行方式 (request11): BudouX(文節) / 文字数
         self.language_combo = QComboBox()
         self.language_combo.addItems(SUBTITLE_LANGUAGES)
         self.language_combo.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
-        grid.addWidget(self._make_column_label("字幕言語"), row, 0)
-        grid.addWidget(self.language_combo, row, 1)
+        self.wrap_engine_combo = self._make_value_combo(WRAP_ENGINE_OPTIONS)
+        place(row, 0, "字幕言語", self.language_combo)
+        place(row, 2, "改行方式", self.wrap_engine_combo)
+        row += 1
+
+        # 1行下限文字数 (BudouX 時のみ有効) と 1行最大文字数 (ともに整数のみ)
+        self.min_line_length_edit = self._make_int_edit()
+        self.max_line_length_edit = self._make_int_edit()
+        place(row, 0, "1行下限文字数", self.min_line_length_edit)
+        place(row, 2, "1行最大文字数", self.max_line_length_edit)
         row += 1
 
         # テロップ役割別カラー (配信者 / サブ / コメント) — HTML #RRGGBB 形式 (アルファ無し)
@@ -2912,36 +3485,32 @@ class SettingsWindow(QWidget):
         self.sub_color_edit.setPlaceholderText(PLACEHOLDER_SUB_COLOR)
         self.comment_color_edit = QLineEdit()
         self.comment_color_edit.setPlaceholderText(PLACEHOLDER_COMMENT_COLOR)
-        grid.addWidget(self._make_column_label("テロップカラー"), row, 0)
-        grid.addLayout(self._make_color_role_row(
+        place_wide(row, "テロップカラー", self._make_color_role_row(
             (self.color_edit, self.sub_color_edit, self.comment_color_edit),
-            with_alpha=False, field_width=COLOR_FIELD_MIN_WIDTH), row, 1)
+            with_alpha=False, field_width=COLOR_FIELD_MIN_WIDTH))
         row += 1
 
-        # フォントの大きさ (整数のみ)
+        # フォントの大きさ (整数のみ) と フォント種類 + フォント追加ボタン
+        # フォント種類の各項目はそのフォント自身で描画され、プレビュー代わりになる
+        # (resolve16 §4.1)
         self.font_size_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("フォントの大きさ"), row, 0)
-        grid.addWidget(self.font_size_edit, row, 1)
-        row += 1
-
-        # フォント種類 (インストール済 + 追加フォント一覧から選択) + フォント追加ボタン
-        # 各項目はそのフォント自身で描画され、プレビュー代わりになる (resolve16 §4.1)
         self.font_family_combo = self._make_font_family_combo()
-        add_font_button = QPushButton(tr("追加…"))
-        add_font_button.setToolTip(tr("フォントファイル(.ttf/.otf/.ttc)を追加する"))
-        add_font_button.clicked.connect(self._on_add_font)
+        # チュートリアルから名前で指せるよう属性として持つ (ver15 resolve §3.1)
+        self.font_add_button = QPushButton(tr("追加…"))
+        self.font_add_button.setToolTip(tr("フォントファイル(.ttf/.otf/.ttc)を追加する"))
+        self.font_add_button.clicked.connect(self._on_add_font)
         font_row_layout = QHBoxLayout()
         font_row_layout.setContentsMargins(0, 0, 0, 0)
-        font_row_layout.addWidget(self.font_family_combo)
-        font_row_layout.addWidget(add_font_button)
-        grid.addWidget(self._make_column_label("フォント種類"), row, 0)
-        grid.addLayout(font_row_layout, row, 1)
+        # 余った幅はコンボへ。ボタンは文言ぶんの幅のままにする
+        font_row_layout.addWidget(self.font_family_combo, 1)
+        font_row_layout.addWidget(self.font_add_button)
+        place(row, 0, "フォントの大きさ", self.font_size_edit)
+        place(row, 2, "フォント種類", font_row_layout)
         row += 1
 
         # フォントプレビュー (選択中フォントでサンプル文字を描画 / resolve16 §4.1)
         self.font_preview_label = QLabel(FONT_PREVIEW_SAMPLE_TEXT)
-        grid.addWidget(self._make_column_label("プレビュー"), row, 0)
-        grid.addWidget(self.font_preview_label, row, 1)
+        place_wide(row, "プレビュー", self.font_preview_label)
         row += 1
 
         # 追加可能フォントの注意書き (同カラムに小さく記載 / resolve16 §4.2)
@@ -2951,30 +3520,12 @@ class SettingsWindow(QWidget):
         note_font = QFont(font_note_label.font())
         note_font.setPointSize(FONT_NOTE_POINT_SIZE)
         font_note_label.setFont(note_font)
-        grid.addWidget(font_note_label, row, 1)
+        grid.addWidget(font_note_label, row, 1, 1, 3)
         row += 1
 
         # 選択変更でプレビュー(現在値+サンプル欄)を更新する
         self.font_family_combo.currentIndexChanged.connect(self._update_font_preview)
         self._update_font_preview()  # 初期表示
-
-        # 改行方式 (request11): BudouX(文節) / 文字数
-        self.wrap_engine_combo = self._make_value_combo(WRAP_ENGINE_OPTIONS)
-        grid.addWidget(self._make_column_label("改行方式"), row, 0)
-        grid.addWidget(self.wrap_engine_combo, row, 1)
-        row += 1
-
-        # 1行下限文字数 (整数のみ / BudouX 時のみ有効)
-        self.min_line_length_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("1行下限文字数"), row, 0)
-        grid.addWidget(self.min_line_length_edit, row, 1)
-        row += 1
-
-        # 1行最大文字数 (整数のみ)
-        self.max_line_length_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("1行最大文字数"), row, 0)
-        grid.addWidget(self.max_line_length_edit, row, 1)
-        row += 1
 
         # アウトライン役割別カラー (配信者 / サブ / コメント)
         # ASS 形式 &HAABBGGRR / アルファ有り。テロップカラーと同じく横 1 行へ並べる
@@ -2985,24 +3536,19 @@ class SettingsWindow(QWidget):
         self.sub_outline_color_edit.setPlaceholderText(PLACEHOLDER_OUTLINE_COLOR)
         self.comment_outline_color_edit = QLineEdit()
         self.comment_outline_color_edit.setPlaceholderText(PLACEHOLDER_OUTLINE_COLOR)
-        grid.addWidget(self._make_column_label("アウトラインカラー"), row, 0)
-        grid.addLayout(self._make_color_role_row(
+        place_wide(row, "アウトラインカラー", self._make_color_role_row(
             (self.outline_color_edit, self.sub_outline_color_edit,
              self.comment_outline_color_edit),
-            with_alpha=True, field_width=OUTLINE_COLOR_FIELD_MIN_WIDTH), row, 1)
+            with_alpha=True, field_width=OUTLINE_COLOR_FIELD_MIN_WIDTH))
         row += 1
 
-        # アウトラインの太さ (整数のみ)
+        # アウトラインの太さ (整数のみ) と 背景/影の色 (ASS 形式 &HAABBGGRR / アルファ有り)
         self.outline_width_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("アウトラインの太さ"), row, 0)
-        grid.addWidget(self.outline_width_edit, row, 1)
-        row += 1
-
-        # 背景/影の色 (ASS 形式 &HAABBGGRR / アルファ有り)
         self.back_color_edit = QLineEdit()
         self.back_color_edit.setPlaceholderText(PLACEHOLDER_BACK_COLOR)
-        grid.addWidget(self._make_column_label("背景/影の色"), row, 0)
-        grid.addLayout(self._make_color_picker(self.back_color_edit, with_alpha=True), row, 1)
+        place(row, 0, "アウトラインの太さ", self.outline_width_edit)
+        place(row, 2, "背景/影の色",
+              self._make_color_picker(self.back_color_edit, with_alpha=True))
         row += 1
 
         # 装飾 (太字/斜体/下線/打消し線) を横並びで配置
@@ -3017,38 +3563,29 @@ class SettingsWindow(QWidget):
         decoration_layout.addWidget(self.underline_check)
         decoration_layout.addWidget(self.strikeout_check)
         decoration_layout.addStretch(1)
-        grid.addWidget(self._make_column_label("装飾"), row, 0)
-        grid.addLayout(decoration_layout, row, 1)
+        place_wide(row, "装飾", decoration_layout)
         row += 1
 
-        # 文字間隔 (整数のみ)
+        # 文字間隔 と 回転角度 (ともに整数のみ)
         self.spacing_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("文字間隔"), row, 0)
-        grid.addWidget(self.spacing_edit, row, 1)
-        row += 1
-
-        # 回転角度 (整数のみ)
         self.angle_edit = self._make_int_edit()
-        grid.addWidget(self._make_column_label("回転角度"), row, 0)
-        grid.addWidget(self.angle_edit, row, 1)
+        place(row, 0, "文字間隔", self.spacing_edit)
+        place(row, 2, "回転角度", self.angle_edit)
         row += 1
 
-        # 縁取りスタイル (ドロップダウン: value/text 分離)
+        # 縁取りスタイル と 表示位置 (ドロップダウン: value/text 分離)
         self.border_style_combo = self._make_value_combo(BORDER_STYLE_OPTIONS)
-        grid.addWidget(self._make_column_label("縁取りスタイル"), row, 0)
-        grid.addWidget(self.border_style_combo, row, 1)
-        row += 1
-
-        # 表示位置 (ドロップダウン: value/text 分離)
         self.alignment_combo = self._make_value_combo(ALIGNMENT_OPTIONS)
-        grid.addWidget(self._make_column_label("表示位置"), row, 0)
-        grid.addWidget(self.alignment_combo, row, 1)
+        place(row, 0, "縁取りスタイル", self.border_style_combo)
+        place(row, 2, "表示位置", self.alignment_combo)
         row += 1
 
-        # 余白 (左/右/下) を横並びで配置
-        self.margin_l_edit = self._make_int_edit()
-        self.margin_r_edit = self._make_int_edit()
-        self.margin_v_edit = self._make_int_edit()
+        # 余白 (左/右/下) を横並びで配置。右組は空ける (3 つで 1 組のため)。
+        # 3 つとも狭めにする。普通の入力欄の幅だとこの行だけで 480px を超え、
+        # 左の組が右の組より広くなってしまう。
+        self.margin_l_edit = self._make_int_edit(MARGIN_FIELD_MIN_WIDTH)
+        self.margin_r_edit = self._make_int_edit(MARGIN_FIELD_MIN_WIDTH)
+        self.margin_v_edit = self._make_int_edit(MARGIN_FIELD_MIN_WIDTH)
         margin_layout = QHBoxLayout()
         margin_layout.setContentsMargins(0, 0, 0, 0)
         margin_layout.addWidget(QLabel(tr("左")))
@@ -3057,9 +3594,15 @@ class SettingsWindow(QWidget):
         margin_layout.addWidget(self.margin_r_edit)
         margin_layout.addWidget(QLabel(tr("下")))
         margin_layout.addWidget(self.margin_v_edit)
-        grid.addWidget(self._make_column_label("余白"), row, 0)
-        grid.addLayout(margin_layout, row, 1)
+        place(row, 0, "余白", margin_layout)
         row += 1
+
+        # 左の組と右の組をちょうど半分ずつにする。
+        # 項目名の 2 列 (0 と 2) を「いちばん長い文言」の幅へ揃え、
+        # 入力欄の 2 列 (1 と 3) は同じ伸び代で余りを分け合う (上の setColumnStretch)。
+        label_width = max(label_widths)
+        grid.setColumnMinimumWidth(0, label_width)
+        grid.setColumnMinimumWidth(2, label_width)
 
         layout.addLayout(grid)
         layout.addStretch(1)
@@ -3280,10 +3823,45 @@ class SettingsWindow(QWidget):
         archive_enable_layout.addStretch(1)
         layout.addLayout(archive_enable_layout)
 
-        # 見出し (取得データ) — 元動画を残すかどうか (ver9 resolve5 §6.5)
+        # 見出し (取得データ)
+        layout.addWidget(self._make_title("取得データ"))
+
+        # 取得データの置き場 (ver17 resolve §3.1)。
+        #
+        # 一般タブの「作業フォルダ」(general.work_directory) とは**別物**で、
+        # VOD・チャット・Twitch のログイン情報はこちらへ置かれる。
+        # 従来は setting.json を手で書くしか変更手段が無く、空きの大きいドライブを
+        # 作業フォルダに指定しても VOD 取得は C: を見て止まっていた (request17)。
+        work_dir_note = QLabel(tr(
+            "取得した配信 (VOD)・チャット・Twitch のログイン情報を置く場所です。\n"
+            "1 本 10〜25 GB になるため、空きの大きいドライブを指定できます。"
+        ))
+        theme.mark_note(work_dir_note)
+        layout.addWidget(work_dir_note)
+
+        self.archive_work_dir_edit = QLineEdit()
+        self.archive_work_dir_edit.setPlaceholderText(
+            tr("(空欄 = {path})", path=work_dir_move.default_work_dir()))
+        # 打鍵のたびに取得物を数えると、ネットワークドライブで画面が固まる。
+        # 容量だけを出し直し、取得物の実測はタブを開いたときと参照ボタンのときに行う。
+        # textChanged は文字列を渡すため、measure へ流れ込まないよう受け止める
+        self.archive_work_dir_edit.textChanged.connect(
+            lambda _text: self._update_archive_work_dir_note())
+        work_dir_row = QHBoxLayout()
+        work_dir_row.setContentsMargins(0, 0, 0, 0)
+        work_dir_row.addWidget(self._make_column_label("置き場"))
+        work_dir_row.addLayout(self._make_dir_picker(
+            self.archive_work_dir_edit,
+            on_picked=lambda: self._update_archive_work_dir_note(measure=True)))
+        layout.addLayout(work_dir_row)
+
+        # いま有効な置き場・空き容量・そこに在る取得物の量 (§3.1)
+        self.archive_work_dir_note = self._make_note_label("")
+        layout.addWidget(self.archive_work_dir_note)
+
+        # 元動画を残すかどうか (ver9 resolve5 §6.5)
         # 既定は「残さない」。1 本 10〜25GB を抱えずに済み、後から区間を足すときは
         # 必要なぶんだけ取り直せるため、通常は外したままでよい。
-        layout.addWidget(self._make_title("取得データ"))
         keep_vod_note = QLabel(tr(
             "外すと、編集に必要な素材がプロジェクトへ揃った時点で元動画をゴミ箱へ送ります\n"
             "（1 本 10〜25GB の節約）。セクション追加は、必要な区間だけを取得し直して使えます。"
@@ -3457,6 +4035,39 @@ class SettingsWindow(QWidget):
         self.work_dir_note.setText(
             tr("{path} （空き {free}）", path=target, free=disk.human(free)))
 
+    # 取得データの置き場の注記を書き直す (ver17 resolve §3.1)
+    #
+    # 「どこに何 GB 置かれるのか」を欄のすぐ下に出す。発端の報告 (500GB のドライブを
+    # 指定しているのに C: の空き不足で止まる) は、見ている場所が分からないことが
+    # そのまま原因だった。
+    #
+    # measure=True のときだけ取得物の量を実測する (os.listdir を伴うため、
+    # 打鍵のたびに測るとネットワークドライブで画面が固まる)。
+    def _update_archive_work_dir_note(self, measure=False):
+        note = getattr(self, "archive_work_dir_note", None)
+        if note is None:
+            return
+        text = self.archive_work_dir_edit.text().strip()
+        error = work_dir_move.validate_input(text)
+        if error:
+            note.setText(error)
+            return
+        target = work_dir_move.resolve_input(text)
+        free = disk.free_bytes(target)
+        if free is None:
+            note.setText(tr("空き容量を確認できません: {path}", path=target))
+            return
+        if not measure:
+            note.setText(tr("{path} （空き {free}）",
+                            path=target, free=disk.human(free)))
+            return
+        from ..archive.config import source_usage_in    # noqa: PLC0415 (必要なときだけ)
+
+        used = source_usage_in(target)["bytes"]
+        note.setText(tr("{path} （空き {free} / 取得物 {used}）",
+                        path=target, free=disk.human(free),
+                        used=disk.human(used)))
+
     # 補足説明の小さいラベルを生成する (resolve3 §5.3 と同じ作り)
     # 文字サイズは QSS ではなくフォントで指定する (インライン指定を増やさない)。
     def _make_note_label(self, text):
@@ -3468,10 +4079,10 @@ class SettingsWindow(QWidget):
         return label
 
     # 整数入力用の QLineEdit を生成する (バリデータ付き)
-    def _make_int_edit(self):
+    def _make_int_edit(self, min_width=INPUT_FIELD_MIN_WIDTH):
         edit = QLineEdit()
         edit.setValidator(QIntValidator())
-        edit.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
+        edit.setMinimumWidth(min_width)
         return edit
 
     # 小数入力用の QLineEdit を生成する (バリデータ付き / resolve19)
@@ -3526,11 +4137,97 @@ class SettingsWindow(QWidget):
             text += "。1920x1080 固定のため、素材が 1080p 未満だと拡大のぶん時間が増えます"
         note.setText(tr(text))
 
+    # ===== PC性能判定 (ver16 resolve2 §3・§4) =====
+
+    # 「PC性能判定を実行」。モーダルを出して測り、結果行を書き換える
+    #
+    # 測るのは ffmpeg_runner.measure_hardware_encode() で、保存までそちらが行う
+    # (「保存」ボタンとは独立 / §4)。画面の入力中の値ではなく**保存済みの設定**を
+    # 渡すのは、FFmpeg のパスや品質の読み替えを確定値で解決するためである。
+    def _run_hardware_probe(self):
+        from src.gui import hwaccel_probe_dialog        # noqa: PLC0415 (押したときだけ読む)
+
+        ffmpeg_cfg = self._loaded_settings.setdefault("ffmpeg", {})
+        self.hardware_probe_button.setEnabled(False)
+        self.hardware_probe_button.setText(tr("判定中…"))
+        self.hardware_device_note.setText(tr("この PC: 測っています…"))
+        self.hardware_result_note.setText("")
+        _logger.info("PC性能判定を画面から実行しました")
+        try:
+            result, cancelled = hwaccel_probe_dialog.run_probe(self, ffmpeg_cfg)
+            if result is not None:
+                # setting.json への保存は measure_hardware_encode が済ませている。
+                # 画面が持つ写しも同じ値にして、結果行と次の保存を食い違わせない。
+                ffmpeg_cfg["hardware_probe"] = result
+        finally:
+            self.hardware_probe_button.setText(tr("PC性能判定を実行"))
+            self.hardware_probe_button.setEnabled(True)
+            self._update_hardware_notes()
+        # 失敗 (例外) は結果行で伝える。中止は何も出さない (未判定のまま残る)
+        if result is None and not cancelled:
+            self.hardware_result_note.setText(
+                tr("判定できませんでした (詳しくはログを見てください)"))
+
+    # 結果の 2 行を現在の判定結果から書き換える (§3.1)
+    def _update_hardware_notes(self):
+        device_note = getattr(self, "hardware_device_note", None)
+        if device_note is None:
+            return
+        probe = self._hardware_probe()
+        checked_at = str(probe.get("checked_at") or "")
+        self.hardware_checked_at.setText(
+            tr("最終判定: {when}", when=checked_at.replace("T", " ")) if checked_at else "")
+        if not checked_at:
+            device_note.setText(tr("この PC: (未判定)"))
+            self.hardware_result_note.setText(
+                tr("「PC性能判定を実行」を押すと、CPU と GPU のどちらが速いかを測ります"))
+            return
+        device_note.setText(tr("この PC: {device}", device=_adapter_text()))
+        self.hardware_result_note.setText(_probe_result_text(probe))
+
+    # 覚えてある判定結果 (無ければ空の dict)
+    def _hardware_probe(self):
+        ffmpeg_cfg = self._loaded_settings.get("ffmpeg")
+        probe = ffmpeg_cfg.get("hardware_probe") if isinstance(ffmpeg_cfg, dict) else None
+        return probe if isinstance(probe, dict) else {}
+
+    # 「GPU で書き出す」の 3 択を設定値から選び直す
+    def _load_hardware_mode(self, ffmpeg_cfg):
+        table = ffmpeg_cfg.get("hardware_quality")
+        self.hardware_encoder_combo.clear()
+        for name in sorted(table if isinstance(table, dict) else {}):
+            self.hardware_encoder_combo.addItem(str(name), str(name))
+        mode = str(ffmpeg_cfg.get("hardware_encode", "auto") or "auto").strip()
+        if mode.lower() in ("off", "false", "no"):
+            self.hardware_off_radio.setChecked(True)
+        elif mode.lower() == "auto" or not mode:
+            self.hardware_auto_radio.setChecked(True)
+        else:
+            # エンコーダ名の直接指定。表に無い名前でも選べるように足してから選ぶ
+            if self.hardware_encoder_combo.findData(mode) < 0:
+                self.hardware_encoder_combo.addItem(mode, mode)
+            self._set_combo_data(self.hardware_encoder_combo, mode)
+            self.hardware_fixed_radio.setChecked(True)
+        self.hardware_encoder_combo.setEnabled(self.hardware_fixed_radio.isChecked())
+
+    # 「GPU で書き出す」の 3 択を保存する値へ畳む
+    def _collect_hardware_mode(self, ffmpeg_cfg):
+        if self.hardware_off_radio.isChecked():
+            ffmpeg_cfg["hardware_encode"] = "off"
+        elif self.hardware_fixed_radio.isChecked():
+            ffmpeg_cfg["hardware_encode"] = str(
+                self.hardware_encoder_combo.currentData() or "auto")
+        else:
+            ffmpeg_cfg["hardware_encode"] = "auto"
+
     # ディレクトリ選択用の入力欄+ボタンを生成する
-    def _make_dir_picker(self, line_edit):
+    # on_picked を渡すと、フォルダを**選んだあと**に呼ぶ (ver17 resolve §3.1)。
+    # 打鍵のたびには重くて測れないもの (取得物の実測) をここで測り直すために使う。
+    def _make_dir_picker(self, line_edit, on_picked=None):
         line_edit.setMinimumWidth(INPUT_FIELD_MIN_WIDTH)
         button = QPushButton(tr("参照…"))
-        button.clicked.connect(lambda: self._choose_directory(line_edit))
+        button.clicked.connect(
+            lambda: self._choose_directory(line_edit, on_picked=on_picked))
         layout = QHBoxLayout()
         layout.setContentsMargins(0, 0, 0, 0)
         layout.addWidget(line_edit)
@@ -3624,12 +4321,17 @@ class SettingsWindow(QWidget):
         color_field.apply_swatch(button, line_edit.text(), with_alpha, fallback)
 
     # ディレクトリ選択ダイアログを開く
-    def _choose_directory(self, line_edit):
+    # on_picked は選んだあとに 1 度だけ呼ぶ (重い実測の呼び出し口 / ver17 §3.1)。
+    def _choose_directory(self, line_edit, on_picked=None):
         start_dir = line_edit.text() or SETTINGS_DIR
         path = QFileDialog.getExistingDirectory(
             self, tr("ディレクトリを選択"), start_dir)
         if path:
-            line_edit.setText(path)
+            # QFileDialog は Windows でも "/" 区切りで返すため、ここでそろえる
+            # (置き場の比較は normcase で行うが、欄に出す値も見た目をそろえる)。
+            line_edit.setText(os.path.normpath(path))
+            if on_picked is not None:
+                on_picked()
 
     # ファイル選択ダイアログを開く
     def _choose_file(self, line_edit):
@@ -3646,6 +4348,11 @@ class SettingsWindow(QWidget):
     def _load_to_ui(self, source=None):
         # 表示用と保存マージ用に元設定を保持する
         self._loaded_settings = source if source is not None else load_settings()
+        # チュートリアルタブにも同じ設定を見せる (ver15 §7)。
+        # タブはこの画面より先に作られるため、ここで渡し直して食い違わせない。
+        tutorial_tab = getattr(self, "_tutorial_tab", None)
+        if tutorial_tab is not None:
+            tutorial_tab.set_settings(self._loaded_settings)
         general = self._loaded_settings.get("general", {})
         subtitle = self._loaded_settings.get("subtitle", {})
         silence_cut = self._loaded_settings.get("silence_cut", {})
@@ -3660,6 +4367,9 @@ class SettingsWindow(QWidget):
         self.ending_edit.setText(general.get("ending_video", ""))
         self.ending_enabled_check.setChecked(bool(general.get("ending_enabled", True)))
         self.output_dir_edit.setText(general.get("output_directory", ""))
+        # プロジェクト保存先 (ver15 resolve D1)。節が無い設定でも落ちないように既定を置く
+        self.project_dir_edit.setText(
+            self._loaded_settings.get("timeline", {}).get("project_dir", ""))
         # 作業フォルダ・必要な空き容量 (docs/error/fromUser/resolve.md §6-5)
         self.work_dir_edit.setText(general.get("work_directory", ""))
         self.min_free_space_spin.setValue(
@@ -3679,6 +4389,10 @@ class SettingsWindow(QWidget):
             in QUALITY_PROFILE_VALUES else "standard")
         self._update_output_note()
         self._update_work_dir_note()
+        # PC性能判定 (ver16 resolve2 §3)。判定結果はアプリが書く状態のため、
+        # 画面へは「いまどうなっているか」を出すだけで入力欄は持たない。
+        self._load_hardware_mode(ffmpeg_cfg)
+        self._update_hardware_notes()
         self.auto_update_check_check.setChecked(bool(general.get("auto_update_check", True)))
 
         # 音量調節 (ラウドネス正規化 / ver9 request1)
@@ -3777,6 +4491,13 @@ class SettingsWindow(QWidget):
         # アーカイブ切り抜き: 本体の有効/無効 (メイン画面タブの表示可否)。
         # 既定は archive_tab の判定 (.get("enabled", False)) に合わせ、キー欠落時は無効表示にする。
         self.archive_enabled_check.setChecked(bool(archive.get("enabled", False)))
+
+        # 取得データの置き場 (ver17 resolve §3.3)。
+        # 相対値 ("archive_work") のままでは利用者にどこを指すのか分からないため、
+        # **解決後の絶対パス**を欄に出す。保存時に既定と同じなら相対へ畳み直す (§2.3)。
+        self.archive_work_dir_edit.setText(
+            work_dir_move.current_work_dir(self._loaded_settings))
+        self._update_archive_work_dir_note()
 
         # 元動画を残すか (ver9 resolve5 §6.5)。既定は「残さない」
         self.archive_keep_vod_check.setChecked(
@@ -3947,6 +4668,13 @@ class SettingsWindow(QWidget):
             "min_free_space_gb": self.min_free_space_spin.value(),
             "auto_update_check": self.auto_update_check_check.isChecked(),
         })
+        # プロジェクト保存先だけは timeline 節へ書く (ver15 resolve D1)。
+        # 画面の置き場は一般タブだが、キーは従来どおり timeline.project_dir のまま。
+        settings.setdefault("timeline", {})["project_dir"] = \
+            self.project_dir_edit.text().strip()
+        # チュートリアルの設定は画面から変えない (ver15 §7 / 2026-12-09 の判断)。
+        # tutorial 節は読み込んだ値のまま運ぶ。進行状態 (tutorial.state) だけは
+        # 保存の出口でファイル側の現行値へ戻す (D3)。
         # 音量調節 (ラウドネス正規化 / ver9 request1)。
         # 目標値などの詳細は UI に出さないため base からそのまま引き継ぐ。
         settings.setdefault("loudness", {}).update({
@@ -4026,6 +4754,16 @@ class SettingsWindow(QWidget):
         # (保持日数・キャッシュ等) は base の値をそのまま引き継ぐ。
         download = dict(settings["archive"].get("download", {}))
         download["keep_vod"] = self.archive_keep_vod_check.isChecked()
+        # 取得データの置き場 (ver17 resolve §2.3 / §3.3)。
+        # 欄の値 → 保存値の正規化 (空・既定と同じ → 相対 "archive_work" へ畳む) は
+        # work_dir_move が唯一の持ち主。ここでは呼ぶだけにする。
+        download["work_dir"] = work_dir_move.normalize_for_save(
+            self.archive_work_dir_edit.text())
+        # 置き場を変えたときだけ控えが入る (§4.5)。None = 読み込んだ値のまま運ぶ。
+        if self._pending_work_dir_previous is not None:
+            download["work_dir_previous"] = self._pending_work_dir_previous
+        if self._pending_legacy_cache_checked is not None:
+            download["legacy_cache_checked"] = self._pending_legacy_cache_checked
         settings["archive"]["download"] = download
         settings["archive"]["intro_card"] = {
             "enabled": self.intro_enabled_check.isChecked(),
@@ -4105,6 +4843,9 @@ class SettingsWindow(QWidget):
         ffmpeg_cfg = settings.setdefault("ffmpeg", {})
         ffmpeg_cfg["output_scale_mode"] = str(
             self.output_scale_mode_combo.currentData() or "source")
+        # GPU で書き出す (auto / off / 直接指定 / ver16 resolve2 §3)。
+        # hardware_probe は画面から書かない (判定の出口が別に持つ / §2.4)。
+        self._collect_hardware_mode(ffmpeg_cfg)
 
         selected = str(self.quality_profile_combo.currentData() or "standard")
         loaded = getattr(self, "_loaded_quality_profile", QUALITY_PROFILE_CUSTOM)
@@ -4130,8 +4871,171 @@ class SettingsWindow(QWidget):
         self._loaded_quality_profile = selected
 
     # 保存ボタン押下処理
+    #
+    # 取得データの置き場を変えたときは、**設定を書く前に**中身をどうするかを尋ねる
+    # (ver17 resolve §4.1)。途中で落ちても設定とデータがずれないようにするため、
+    # 順番は「尋ねる → 移す → 設定を保存する」で固定する。
     def _on_save(self):
-        self._save_current(show_message=True)
+        moved = self._apply_archive_work_dir_change()
+        if moved is None:
+            return                      # 検証で弾いた / 利用者がやめた = 保存しない
+        saved = self._save_current(show_message=True)
+        if moved and not saved:
+            # 移したのに設定を書けなかった = 画面の案内と実体が食い違う。黙らない。
+            QMessageBox.warning(
+                self, tr("取得データの置き場"),
+                tr("取得データは移しましたが、設定を保存できませんでした。\n"
+                   "もう一度「保存」を押してください。"))
+        self._pending_work_dir_previous = None
+        self._pending_legacy_cache_checked = None
+
+    # 取得データの置き場の変更を適用する (ver17 resolve §4.1)。
+    #
+    # 戻り値: True  = 中身を移した / False = 変更なし・移さずに切り替える
+    #         None  = 保存そのものを中止する (検証で弾いた / 利用者が「やめる」)
+    def _apply_archive_work_dir_change(self):
+        edit = getattr(self, "archive_work_dir_edit", None)
+        if edit is None:
+            return False
+        text = edit.text().strip()
+        error = work_dir_move.validate_input(text)
+        if error:
+            QMessageBox.warning(self, tr("取得データの置き場"), error)
+            return None
+
+        base = getattr(self, "_loaded_settings", None) or load_settings()
+        old_dir = work_dir_move.current_work_dir(base)
+        new_dir = work_dir_move.resolve_input(text)
+        if work_dir_move.same_path(old_dir, new_dir):
+            return False                # 変更なし (従来どおり保存するだけ)
+
+        # 実行中は足元を変えない (§4.6)。書いている途中のファイルが行方不明になる。
+        if callable(self._is_busy) and self._is_busy():
+            QMessageBox.warning(
+                self, tr("取得データの置き場"),
+                tr("処理の実行中は取得データの置き場を変えられません。\n"
+                   "終わってからもう一度お試しください。"))
+            return None
+
+        plan = work_dir_move.plan_move(old_dir, new_dir)
+        error = work_dir_move.validate_change(old_dir, new_dir, plan["bytes"])
+        if error:
+            QMessageBox.warning(self, tr("取得データの置き場"), error)
+            return None
+
+        # 旧フォルダが空なら尋ねない (移すものが無い)。
+        # トークンだけは引き継ぐ (ログアウトさせない / §6)。
+        if not plan["files"] and not plan["cache"]:
+            os.makedirs(new_dir, exist_ok=True)
+            work_dir_move.copy_token(old_dir, new_dir)
+            self._pending_work_dir_previous = ""
+            _logger.info("取得データの置き場を変更しました (中身は空): %s → %s",
+                         old_dir, new_dir)
+            return False
+
+        answer = self._ask_work_dir_move(old_dir, new_dir, plan)
+        if answer == "cancel":
+            return None
+        if answer == "keep":
+            # 移さない: 旧フォルダを見失わないよう覚え、次回起動で回収を尋ねる (§4.5)
+            os.makedirs(new_dir, exist_ok=True)
+            work_dir_move.copy_token(old_dir, new_dir)
+            self._pending_work_dir_previous = old_dir
+            self._pending_legacy_cache_checked = False
+            _logger.info("取得データの置き場を変更しました (中身は移さない): %s → %s",
+                         old_dir, new_dir)
+            return False
+
+        result = self._move_archive_work_dir(old_dir, new_dir, plan)
+        if result is None or result.get("cancelled"):
+            QMessageBox.information(
+                self, tr("取得データの置き場"),
+                tr("移動を取り消したため、元の場所に残しました。"))
+            return None
+        # 履歴とプロジェクト内のパスを張り替える (移動の完了条件 / §4.4)。
+        # 失敗しても移動は成功とする (path_rel 併記のおかげで開ける)。
+        work_dir_move.rewrite_paths(base, old_dir, new_dir)
+        self._pending_work_dir_previous = ""
+        self._report_work_dir_move(result)
+        return True
+
+    # 「移しますか?」の 3 択を尋ねる (ver17 resolve §4.1 ④)。
+    # 戻り値: "move" / "keep" / "cancel"
+    #
+    # 既定は「移す」。置き場を変える動機は「取得データを空きのあるドライブへ置くこと」
+    # であり、移さないと新旧 2 箇所に散らばるためである。取り消しもできる (§4.3)。
+    def _ask_work_dir_move(self, old_dir, new_dir, plan):
+        total = plan["bytes"] + plan["cache_bytes"]
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Question)
+        box.setWindowTitle(tr("取得データの置き場"))
+        box.setText(tr("取得データの置き場を変えます。\n"
+                       "今ある {size} のデータを新しい場所へ移しますか?",
+                       size=disk.human(total)))
+        box.setInformativeText(tr("今の場所 : {old}\n新しい場所 : {new}",
+                                  old=old_dir, new=new_dir))
+        move_button = box.addButton(tr("移す"), QMessageBox.YesRole)
+        keep_button = box.addButton(tr("移さない"), QMessageBox.NoRole)
+        box.addButton(tr("やめる"), QMessageBox.RejectRole)
+        box.setDefaultButton(move_button)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is move_button:
+            return "move"
+        if clicked is keep_button:
+            return "keep"
+        return "cancel"
+
+    # 進捗ダイアログを出しながら中身を移す (ver17 resolve §4.3)。
+    #
+    # 10〜25 GB のコピーになるため画面を固めない。実処理はワーカースレッドで走らせ、
+    # ここはローカルのイベントループで終わりを待つ (保存処理の流れを分断しないため)。
+    # 戻り値: move_contents の結果 (走らせられなければ None)
+    def _move_archive_work_dir(self, old_dir, new_dir, plan):
+        dialog = QProgressDialog(tr("取得データを移しています…"), tr("中止"),
+                                 0, 100, self)
+        dialog.setWindowTitle(tr("取得データの置き場"))
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setMinimumDuration(0)
+        dialog.setAutoClose(False)
+        dialog.setAutoReset(False)
+        dialog.setValue(0)
+
+        worker = _WorkDirMoveWorker(old_dir, new_dir, plan, parent=self)
+        outcome = {}
+        worker.progress.connect(
+            lambda percent, name: self._on_work_dir_move_progress(
+                dialog, percent, name))
+        worker.done.connect(outcome.update)
+        dialog.canceled.connect(worker.cancel)
+
+        loop = QEventLoop(self)
+        worker.finished.connect(loop.quit)
+        worker.start()
+        loop.exec()
+        dialog.close()
+        return outcome or None
+
+    # 進捗ダイアログの表示を更新する (キャンセル済みなら触らない)
+    def _on_work_dir_move_progress(self, dialog, percent, name):
+        if dialog.wasCanceled():
+            return
+        dialog.setValue(max(0, min(percent, 100)))
+        dialog.setLabelText(tr("取得データを移しています…\n{name}", name=name))
+
+    # 移動の結果を知らせる (ver17 resolve §4.3 / §8)
+    def _report_work_dir_move(self, result):
+        lines = [tr("取得データを移しました ({count} 件 / {size})",
+                    count=result.get("moved", 0),
+                    size=disk.human(result.get("bytes", 0)))]
+        if result.get("failed"):
+            lines.append(tr("移せなかったものが {count} 件あります "
+                            "(元の場所に残っています)。",
+                            count=len(result["failed"])))
+        if result.get("left_behind"):
+            lines.append(tr("元のフォルダが残っています: {path}",
+                            path=result["left_behind"]))
+        QMessageBox.information(self, tr("取得データの置き場"), "\n".join(lines))
 
     # 閉じたことを知らせる (ver9 resolve17 §4.5)。
     # 待ち合わせるワーカーは持たないため、通知だけ行う。

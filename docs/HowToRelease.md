@@ -250,7 +250,11 @@ coll = COLLECT(
 - onedir（`exclude_binaries=True` + `COLLECT`）：§3.3 の理由で onefile より安定。
 - `pathex=['..']`：エントリ `gui/main_window.py` 内の `from src.xxx` を解決するためリポジトリルートを追加（§3.1）。
 - `datas` の `setting.json` 同梱先は **`src/settings`**：`settings_window.py` が `__file__` 基準で `_internal/src/settings/setting.json` を参照するため（`settings` 直下では実行時に見つからない）。FFmpeg は §5.3 で exe 隣へ手動配置。
-- 同梱するのは `settings/setting.json` そのものではなく、**`_build_shipped_settings()` が作る複製**：`settings/setting.json` は開発端末が実際に使っている（アプリが起動のたびに書き戻す）ファイルなので、そのまま入れると `D:/develop/...` のようなローカルパスが配布物へ載る（`StretheusPlan/security.md` F5）。`general` の `video_directory` / `opening_video` / `ending_video` / `output_directory` を空へ落とし、他の場所に絶対パスや `archive.auth.client_secret` が残っていればビルドを止める。
+- **開発端末の `settings/setting.json` はビルドに一切関わらない** (2026-12-27 変更)。同梱する初期設定は `_build_shipped_settings()` が **`settings_window.DEFAULT_SETTINGS` から生成**する。
+  - 旧方式は開発端末のファイルを読み、危ないキーだけ空へ戻した複製を入れていたが、「空へ戻すキー」を数え上げる方式は取りこぼす。実際 **v1.8.9 までの配布物には開発端末のウィンドウ位置・分割位置・移行済みフラグ・自動保存 0 秒が載っていた** (どれも絶対パスを含まないため検査をすり抜けた)。
+  - 配布物に載せたい調整値は **`DEFAULT_SETTINGS` へ書く**。setting.json を書き換えても配布物は変わらない。
+  - 保険として、生成した内容に絶対パス / `api.base_url` / `archive.auth.client_secret` があればビルドを止める (`StretheusPlan/security.md` F5 / sec2 N1)。
+  - インストーラは展開後にこのファイルの `output_directory` を利用者の選択で書き換えるため、**キー自体は残す**必要がある (`installer/AutoEdit.iss` §6.2)。
 - `binaries=[]`：**CUDA ランタイムの同梱は廃止（CUDA 不使用・CPU 版 / resolve8.md）**。`nvidia-*-cu12` は導入・同梱しない。音声認識は CPU で実行する。
 - `upx=False`：圧縮は SmartScreen/AV 誤検知を招きやすいため無効（§7）。
 - `icon='gui/app.ico'` を `EXE(...)` に指定し exe へアイコンを埋め込む。実行時のウィンドウ/タスクバー用に
@@ -387,7 +391,7 @@ Stretheus/                      ← これを zip 化して配布
       温存されるため、ここを足さないと旧接続先のまま残る）。
 - [ ] 開発端末で別の環境を試すときは環境変数 `STRETHEUS_API_BASE_URL` を使う
       （`setting.json` へ書くと git と配布物の両方へ載る）。凍結配布では無視される。
-- [ ] **同梱される `setting.json` に開発端末のローカルパスが載っていない**（`StretheusPlan/security.md` F5）。
+- [ ] **同梱される `setting.json` が `DEFAULT_SETTINGS` と一致する**（開発端末の値が混ざっていない / `StretheusPlan/security.md` F5）。
       `main_window.spec` が `general` の 4 つのパスを空へ落とした複製を同梱し、想定外の場所に
       絶対パスが残っていればビルドを止める。ビルド後の確認:
       `python -c "import json;print(json.load(open(r'src/dist/Stretheus/_internal/src/settings/setting.json',encoding='utf-8-sig'))['general'])"`

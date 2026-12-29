@@ -237,6 +237,7 @@ def cut_and_concat(input_path, keep_segments, output_path, ffmpeg_settings,
         ffmpeg_runner.execute(
             cmd, total_duration=effective_duration, on_progress=on_progress,
             progress_timeout_sec=ffmpeg_runner.get_progress_timeout_sec(ffmpeg_settings),
+            ffmpeg_settings=ffmpeg_settings,
         )
     finally:
         # 成否に関わらず一時スクリプトを削除する
@@ -291,6 +292,7 @@ def extract_segment(input_path, start, end, seg_path, ffmpeg_settings,
     ffmpeg_runner.execute(
         cmd, total_duration=seg_duration, on_progress=on_progress,
         progress_timeout_sec=ffmpeg_runner.get_progress_timeout_sec(ffmpeg_settings),
+        ffmpeg_settings=ffmpeg_settings,
     )
     return seg_path
 
@@ -452,6 +454,7 @@ def _concat_demux(batch_paths, output_path, ffmpeg_settings, reencode=False,
             on_progress=on_progress,
             progress_timeout_sec=ffmpeg_runner.get_progress_timeout_sec(ffmpeg_settings),
             cancel_cb=cancel_cb,
+            ffmpeg_settings=ffmpeg_settings,
         )
     finally:
         if os.path.exists(list_path):
@@ -727,6 +730,7 @@ def extract_audio_segments(input_path, keep_segments, output_path, ffmpeg_settin
                 cmd, total_duration=seg_duration,
                 on_progress=_seg_progress if on_progress else None,
                 progress_timeout_sec=ffmpeg_runner.get_progress_timeout_sec(ffmpeg_settings),
+                ffmpeg_settings=ffmpeg_settings,
             )
             seg_paths.append(seg_path)
             done += seg_duration

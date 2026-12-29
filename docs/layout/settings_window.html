@@ -17,7 +17,7 @@
    すべて見える幅 (520px) で描き、最小幅の内訳を注記で示す。
    ------------------------------------------------------------------ */
 
-.win--settings { width: 520px; height: 760px; display: flex; flex-direction: column; }
+.win--settings { width: 760px; height: 760px; display: flex; flex-direction: column; }
 .win--settings .win-body { flex: 1; min-height: 0; }
 
 .settings-field { min-width: var(--input-min-width); }
@@ -31,6 +31,76 @@
 .role-colors .role-col > .note { font-size: 11px; }
 
 .font-preview { font-size: 16px; }
+
+/* ------------------------------------------------------------------
+   チュートリアルタブ (設計案 / docs/request/ver15/resolve.md §7)
+   章ごとの状態と「もう一度」。実装は未着手。
+   ------------------------------------------------------------------ */
+.tut-table { display: flex; flex-direction: column; gap: 4px; }
+.tut-table .tut-row {
+    display: grid;
+    grid-template-columns: 1fr 96px 86px;
+    gap: 8px;
+    align-items: center;
+    padding: 6px 8px;
+    border-radius: var(--radius-control);
+    background: var(--glass-bg);
+    border: var(--border-width) solid var(--glass-border);
+}
+.tut-table .tut-row.is-head {
+    background: transparent;
+    border-color: transparent;
+    padding-bottom: 0;
+    color: var(--text-secondary);
+    font-size: 11px;
+}
+.tut-table .tut-row .name { font-size: 12px; }
+.tut-table .tut-row .name .note { font-size: 11px; }
+.tut-table .tut-row .state { font-size: 11px; color: var(--text-secondary); }
+.tut-table .tut-row .state.is-done { color: var(--accent); }
+.tut-table .tut-row .btn { padding: 4px 10px; }
+
+/* ------------------------------------------------------------------
+   PC性能判定 (設計案 / docs/request/ver16/resolve2.md §3)
+   「画質と速度」の説明文の直後に置く 1 ブロック。実装は未着手。
+   ------------------------------------------------------------------ */
+
+/* ボタン + 最終判定の日時を 1 行に組む */
+.probe-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.probe-row .when { font-size: 11px; color: var(--text-secondary); }
+
+/* 結果の 2 行 (この PC / 書き出し)。判定前は「(未判定)」と出す */
+.probe-result { display: flex; flex-direction: column; gap: 2px; }
+.probe-result .line { font-size: 11px; color: var(--text-secondary); line-height: 1.7; }
+.probe-result .line strong { color: var(--text-primary); font-weight: 600; }
+.probe-result .line.is-gpu strong { color: var(--accent); }
+
+/* ラジオ 3 択 (QRadioButton)。theme.py は指示器そのものを描き替えていないため
+   (QSS は background: transparent だけ)、Qt 既定の円形指示器になる。
+   ここは .check の四角を丸くした見立て。 */
+.radio { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; }
+.radio .dot {
+    width: 14px; height: 14px; border-radius: 50%;
+    background: var(--glass-bg-strong);
+    border: var(--border-width) solid var(--glass-border);
+    position: relative;
+}
+.radio.is-checked .dot { background: var(--accent); border-color: var(--accent); }
+.radio.is-checked .dot::after {
+    content: ""; position: absolute; inset: 4px;
+    border-radius: 50%; background: var(--accent-on);
+}
+.radio-group { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+
+/* ------------------------------------------------------------------
+   PC性能判定のモーダル (設計案 / resolve2 §9.3)
+   QProgressDialog + Qt.WindowModal。設定画面とウィザードの双方から出す。
+   ------------------------------------------------------------------ */
+.win--probe { width: 420px; }
+.win--probe .win-body { gap: 12px; }
+.win--probe .step { font-size: 12px; }
+.win--probe .foot { display: flex; }
+.win--probe .foot .spacer { flex: 1; }
 </style>
 </head>
 <body>
@@ -40,13 +110,23 @@
   <p>
     実装元: <code>src/settings/settings_window.py</code> の <code>SettingsWindow</code>。<br>
     ウィンドウタイトルは <code>切り抜き自動編集 設定</code>、サイズは <code>WINDOW_WIDTH x WINDOW_HEIGHT</code> = 300 x 760。
-    タブは「一般 / 字幕 / 縦動画 / アーカイブ」の 4 つで、保存ボタンだけが全タブ共通でタブの外 (右下) に置かれる。
+    タブは「一般 / 字幕 / 縦動画 / アーカイブ」の 4 つで、保存ボタンだけが全タブ共通でタブの外 (右下) に置かれる。<br>
+    <strong>追記 (ver15 / 設計案・未実装)</strong>: 「チュートリアル」タブと、一般タブの
+    「プロジェクト保存先」「作業フォルダ」を加えてある
+    (<code>docs/request/ver15/resolve.md</code> §7 / D1)。<br>
+    <strong>追記 (ver16 / 設計案・未実装)</strong>: 一般タブへ「PC性能判定」と「GPU で書き出す」を
+    加えてある (<code>docs/request/ver16/resolve2.md</code> §3)。あわせて、このページに未収録だった
+    現行の行 (「必要な空き容量」「出力サイズ」「画質と速度」「音量調節」) も入れた。<br>
+    なお「アカウント」(ver5) と「ぼかし」(ver5・条件表示) のタブは、このページにまだ収録していない
+    (<code>docs/layout/README.md</code> の版ずれ表)。
   </p>
   <div class="page-nav">
     <a href="index.html">一覧へ戻る</a>
     <a href="main_window.html">メイン</a>
     <a href="timeline_editor.html">Timeline 編集</a>
     <a class="current" href="settings_window.html">設定</a>
+    <a href="tutorial_wizard.html">チュートリアル (ウィザード)</a>
+    <a href="tutorial_coach.html">チュートリアル (コーチマーク)</a>
     <button type="button" onclick="toggleTheme()">ライト / ダーク切り替え</button>
   </div>
 </div>
@@ -69,6 +149,8 @@
           <button type="button" class="tab" data-tab="subtitle">字幕</button>
           <button type="button" class="tab" data-tab="vertical">縦動画</button>
           <button type="button" class="tab" data-tab="archive">アーカイブ</button>
+          <!-- ver15 (設計案): チュートリアル。実装では「アカウント」の次に置く -->
+          <button type="button" class="tab" data-tab="tutorial">チュートリアル</button>
         </div>
 
         <div class="tabpane first-selected" id="pane">
@@ -104,8 +186,66 @@
                 <button type="button" class="btn">参照&#8230;</button>
               </div>
 
+              <!-- ver15 D1 (設計案): timeline.project_dir。キーはあったが欄が無かった -->
+              <span class="label">プロジェクト保存先</span>
+              <div class="row">
+                <input class="field grow settings-field" type="text" placeholder="(空欄なら出力ディレクトリ)">
+                <button type="button" class="btn">参照&#8230;</button>
+              </div>
+
+              <!-- general.work_directory (error/fromUser resolve §6-5)。このページに未収録だった -->
+              <span class="label">作業フォルダ</span>
+              <div class="row">
+                <input class="field grow settings-field" type="text" placeholder="(空欄なら Windows の一時フォルダ)">
+                <button type="button" class="btn">参照&#8230;</button>
+              </div>
+              <span class="note col2">いまの作業フォルダ: C:\Users\you\AppData\Local\Temp (空き 214 GB)</span>
+
+              <!-- general.min_free_space_gb (error/fromUser resolve §6-8)。未収録だった -->
+              <span class="label">必要な空き容量</span>
+              <input class="field settings-field" type="text" value="20 GB">
+              <span class="note col2">処理を開始する前にこの空きがあるか確認します (0 で確認しない)</span>
+
               <span class="label">自動更新</span>
               <span class="check is-checked"><span class="box"></span>起動時に更新を確認する</span>
+
+              <!-- ===== 出力 (quality resolve3 R11)。未収録だった ===== -->
+              <span class="label">出力サイズ</span>
+              <div class="combo settings-field"><span class="combo-text">素材と同じ (推奨)</span><span class="combo-arrow">&#9660;</span></div>
+              <span class="note col2">
+                「素材と同じ」は配信の解像度そのままで書き出します (拡大しないため速く、画質も落ちません)。
+                設定の 1920x1080 は上限として効くため、2K/4K は 1080p へ縮小されます
+              </span>
+
+              <span class="label">画質と速度</span>
+              <div class="combo settings-field"><span class="combo-text">標準 (推奨)</span><span class="combo-arrow">&#9660;</span></div>
+              <span class="note col2">通常はこれで足ります (画質と速さの釣り合いが最も良い設定です)</span>
+
+              <!-- ===== ver16 (設計案): PC性能判定 / resolve2 §3 ===== -->
+              <span class="label">PC性能判定</span>
+              <div class="probe-row">
+                <button type="button" class="btn btn--primary">PC性能判定を実行</button>
+                <span class="when">最終判定: 2026-12-27 14:47</span>
+              </div>
+              <div class="probe-result col2">
+                <span class="line">この PC: <strong>Intel(R) Graphics / 32.0.101.8991</strong></span>
+                <span class="line is-gpu">書き出し: <strong>h264_qsv</strong> (GPU を使います)</span>
+              </div>
+
+              <span class="label">GPU で書き出す</span>
+              <div class="radio-group">
+                <span class="radio is-checked"><span class="dot"></span>自動</span>
+                <span class="radio"><span class="dot"></span>使わない</span>
+                <span class="radio"><span class="dot"></span>指定する</span>
+                <div class="combo" style="min-width: 128px;"><span class="combo-text">h264_qsv</span><span class="combo-arrow">&#9660;</span></div>
+              </div>
+
+              <!-- ===== 音量調節 (ver9 request1)。未収録だった ===== -->
+              <span class="label">音量調節</span>
+              <span class="check is-checked"><span class="box"></span>YouTube 向けに音量を自動調節する</span>
+              <span class="note col2">
+                クリップ用・アーカイブ用の両方で音量を -14 LUFS へ揃えます (OFFで元の音量のまま出力します)
+              </span>
 
               <span class="label">無音カット</span>
               <span class="check is-checked"><span class="box"></span>無音カットを有効にする</span>
@@ -122,37 +262,43 @@
                字幕タブ (_build_subtitle_tab)
                ====================================================== -->
           <div class="tabpage" data-page="subtitle">
-            <div class="form-grid">
+            <!-- 2 列ならべ (1 行に「項目名 + 入力欄」を 2 組)。
+                 テロップカラー / プレビュー / アウトラインカラー / 装飾 の 4 つだけは
+                 中身が横に広いため、これまでどおり行いっぱいを使う。 -->
+            <div class="form-grid two-col">
               <span class="label">テロップ生成</span>
               <span class="check is-checked"><span class="box"></span>テロップ生成を有効にする</span>
-
               <span class="label">字幕編集</span>
               <span class="check is-checked"><span class="box"></span>焼き込み前に字幕編集画面を開く</span>
 
               <span class="label">発話検出</span>
               <span class="check"><span class="box"></span>発話区間のみテロップを表示する</span>
-
               <span class="label">発話最小無音長(秒)</span>
               <input class="field settings-field" type="text" placeholder="発話区間検出の最小無音長(例: 0.2)">
 
               <span class="label">絞り込み方式</span>
               <div class="combo settings-field"><span class="combo-text">前後の無音を切詰め</span><span class="combo-arrow">&#9660;</span></div>
-
               <span class="label">前後パディング(秒)</span>
               <input class="field settings-field" type="text" placeholder="表示区間の前後パディング秒(例: 0.1)">
 
               <span class="label">実行デバイス</span>
               <div class="combo settings-field"><span class="combo-text">CPU</span><span class="combo-arrow">&#9660;</span></div>
-
               <span class="label">計算精度</span>
               <div class="combo settings-field"><span class="combo-text">自動</span><span class="combo-arrow">&#9660;</span></div>
 
               <span class="label">字幕言語</span>
               <div class="combo settings-field"><span class="combo-text">ja</span><span class="combo-arrow">&#9660;</span></div>
+              <span class="label">改行方式</span>
+              <div class="combo settings-field"><span class="combo-text">BudouX(文節)</span><span class="combo-arrow">&#9660;</span></div>
 
-              <!-- テロップ役割別カラー: 縦 3 行から横 1 行へ (resolve4 S2) -->
+              <span class="label">1行下限文字数</span>
+              <input class="field settings-field" type="text" value="12">
+              <span class="label">1行最大文字数</span>
+              <input class="field settings-field" type="text" value="20">
+
+              <!-- テロップ役割別カラー: 横 3 列ぶん使うため行いっぱい (resolve4 S2) -->
               <span class="label">テロップカラー</span>
-              <div class="role-colors">
+              <div class="role-colors field-all">
                 <div class="role-col">
                   <span class="note">配信者</span>
                   <div class="row">
@@ -178,31 +324,22 @@
 
               <span class="label">フォントの大きさ</span>
               <input class="field settings-field" type="text" value="48">
-
               <span class="label">フォント種類</span>
               <div class="row">
                 <div class="combo grow settings-field"><span class="combo-text">Yu Gothic UI</span><span class="combo-arrow">&#9660;</span></div>
                 <button type="button" class="btn" title="フォントファイル(.ttf/.otf/.ttc)を追加する">追加&#8230;</button>
               </div>
 
+              <!-- プレビューは選んだフォントで描くため、横幅をそのまま使う -->
               <span class="label">プレビュー</span>
-              <span class="font-preview">あいうえお 永 ABCabc 0123</span>
+              <span class="font-preview field-all">あいうえお 永 ABCabc 0123</span>
 
               <span class="label"></span>
-              <span class="note" style="font-size: 11px;">追加できるのは .ttf / .otf / .ttc のみ</span>
-
-              <span class="label">改行方式</span>
-              <div class="combo settings-field"><span class="combo-text">BudouX(文節)</span><span class="combo-arrow">&#9660;</span></div>
-
-              <span class="label">1行下限文字数</span>
-              <input class="field settings-field" type="text" value="12">
-
-              <span class="label">1行最大文字数</span>
-              <input class="field settings-field" type="text" value="20">
+              <span class="note field-all" style="font-size: 11px;">追加できるのは .ttf / .otf / .ttc のみ</span>
 
               <!-- アウトライン役割別カラー: ASS 形式 &HAABBGGRR (透明度あり) -->
               <span class="label">アウトラインカラー</span>
-              <div class="role-colors">
+              <div class="role-colors field-all">
                 <div class="role-col">
                   <span class="note">配信者</span>
                   <div class="row">
@@ -228,15 +365,15 @@
 
               <span class="label">アウトラインの太さ</span>
               <input class="field settings-field" type="text" value="3">
-
               <span class="label">背景/影の色</span>
               <div class="row">
                 <input class="field grow settings-field" type="text" placeholder="&amp;H64000000">
                 <button type="button" class="btn swatch" style="background: #000000;"></button>
               </div>
 
+              <!-- 装飾はチェックが 4 つ並ぶため行いっぱい -->
               <span class="label">装飾</span>
-              <div class="row">
+              <div class="row field-all">
                 <span class="check is-checked"><span class="box"></span>太字</span>
                 <span class="check"><span class="box"></span>斜体</span>
                 <span class="check"><span class="box"></span>下線</span>
@@ -245,13 +382,11 @@
 
               <span class="label">文字間隔</span>
               <input class="field settings-field" type="text" value="0">
-
               <span class="label">回転角度</span>
               <input class="field settings-field" type="text" value="0">
 
               <span class="label">縁取りスタイル</span>
               <div class="combo settings-field"><span class="combo-text">縁取り + ドロップシャドウ</span><span class="combo-arrow">&#9660;</span></div>
-
               <span class="label">表示位置</span>
               <div class="combo settings-field"><span class="combo-text">下段（中央）</span><span class="combo-arrow">&#9660;</span></div>
 
@@ -313,6 +448,34 @@
             <div class="row">
               <span class="label" style="min-width: var(--column-label-width);">機能</span>
               <span class="check is-checked"><span class="box"></span>アーカイブ切り抜きを有効にする</span>
+              <div class="spacer"></div>
+            </div>
+
+            <!-- 取得データ (ver9 keep_vod / ver17 取得データの置き場)。
+                 置き場の行はグリッドの外に置き、欄の直下へ注記 (いま有効な場所・
+                 空き容量・取得物の量) を出す。 -->
+            <div class="section-title" style="margin-top: 6px;">取得データ</div>
+            <div class="note" style="line-height: 1.7;">
+              取得した配信 (VOD)・チャット・Twitch のログイン情報を置く場所です。<br>
+              1 本 10〜25 GB になるため、空きの大きいドライブを指定できます。
+            </div>
+            <div class="row">
+              <span class="label" style="min-width: var(--column-label-width);">置き場</span>
+              <input class="field grow settings-field" type="text"
+                     value="D:\stretheus\archive_work"
+                     placeholder="(空欄 = %LOCALAPPDATA%\Stretheus\archive_work)">
+              <button type="button" class="btn">参照&#8230;</button>
+            </div>
+            <div class="note" style="margin-left: var(--column-label-width);">
+              D:\stretheus\archive_work （空き 521.0 GB / 取得物 9.5 GB）
+            </div>
+            <div class="note" style="line-height: 1.7;">
+              外すと、編集に必要な素材がプロジェクトへ揃った時点で元動画をゴミ箱へ送ります<br>
+              （1 本 10〜25GB の節約）。セクション追加は、必要な区間だけを取得し直して使えます。
+            </div>
+            <div class="row">
+              <span class="label" style="min-width: var(--column-label-width);">取得データ</span>
+              <span class="check"><span class="box"></span>元動画 (VOD) を残す</span>
               <div class="spacer"></div>
             </div>
 
@@ -382,6 +545,88 @@
             </div>
           </div>
 
+          <!-- ======================================================
+               チュートリアルタブ (設計案 / ver15 resolve.md §7)
+               実装予定: src/gui/tutorial/settings_tab.py
+               ====================================================== -->
+          <div class="tabpage" data-page="tutorial">
+            <div class="col">
+              <p class="section-title">チュートリアル</p>
+              <span class="note" style="line-height: 1.8;">
+                章ごとに、<strong>実際の画面の上</strong>で使い方を案内します。<br>
+                「もう一度」を押すと、その画面を次に開いたときに案内が出ます。
+              </span>
+
+              <div class="tut-table">
+                <div class="tut-row is-head">
+                  <span>章</span><span>状態</span><span></span>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    最初の設定 (ログイン・保存先・2 つの用途)<br>
+                    <span class="note">ウィザード</span>
+                  </span>
+                  <span class="state is-done">完了</span>
+                  <button type="button" class="btn">開く</button>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    クリップ用の使い方<br>
+                    <span class="note">メイン画面 / クリップ用タブ</span>
+                  </span>
+                  <span class="state is-done">完了</span>
+                  <button type="button" class="btn">もう一度</button>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    アーカイブ切り抜き用の使い方<br>
+                    <span class="note">メイン画面 / アーカイブ切り抜き用タブ</span>
+                  </span>
+                  <span class="state is-done">完了</span>
+                  <button type="button" class="btn">もう一度</button>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    設定画面 (文字色の一括変更・フォントの追加)<br>
+                    <span class="note">設定画面</span>
+                  </span>
+                  <span class="state">未</span>
+                  <button type="button" class="btn">もう一度</button>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    Timeline 画面の使い方<br>
+                    <span class="note">Timeline 編集画面 — 次に開いたときに出ます</span>
+                  </span>
+                  <span class="state">予約中</span>
+                  <button type="button" class="btn">取り消す</button>
+                </div>
+
+                <div class="tut-row">
+                  <span class="name">
+                    切り抜き編集画面 (セクション追加・縦動画プロジェクト)<br>
+                    <span class="note">切り抜き編集画面 — 次に開いたときに出ます</span>
+                  </span>
+                  <span class="state">予約中</span>
+                  <button type="button" class="btn">取り消す</button>
+                </div>
+              </div>
+
+              <div class="row" style="padding-top: 6px;">
+                <button type="button" class="btn">最初からやり直す</button>
+                <div class="spacer"></div>
+              </div>
+              <span class="note" style="font-size: 11px;">
+                やり直すと、次の起動で最初のウィザードから出ます。
+              </span>
+            </div>
+          </div>
+
         </div>
       </div>
 
@@ -394,12 +639,110 @@
   </div>
 
   <div class="caption">
-    全タブが「項目名ラベル (最小 100px) + 入力欄 (最小 160px)」の 2 列グリッド
+    各タブは「項目名ラベル (最小 100px) + 入力欄 (最小 160px)」のグリッド
     (<code>QGridLayout</code> / 横 12px・縦 8px 間隔)。実装上の最小幅 300px はこの 2 列の合計で決まる。
     <ul>
+      <li><strong>字幕タブだけは 1 行に 2 組 (4 列)</strong> ならべる。項目が 25 行あり縦に長くなりすぎるため。
+          中身が横に広い テロップカラー / プレビュー / アウトラインカラー / 装飾 の 4 つは行いっぱいを使う。
+          空きができないよう、改行方式・1行下限文字数・1行最大文字数 を「字幕言語」の直後へ繰り上げた (25 行 → 16 行)。
+          左右の組はちょうど半分ずつ (実測 495px + 495px)。余白の 3 欄だけは <code>MARGIN_FIELD_MIN_WIDTH</code> 56px へ狭め、
+          この行だけで左の組が広がらないようにしている。</li>
       <li>役割別カラー (テロップ / アウトライン) だけは横 1 行へ 3 列並べ、各列を「役割名 + 入力欄 + 色見本」の縦積みにする (resolve4 S2 / S3)。</li>
       <li>アーカイブタブのみ見出し (<code>#sectionTitle</code>) と注記をグリッドの外へ置き、節の順序を保っている。</li>
+      <li>
+        「取得データ」節の<strong>置き場</strong> (ver17) は <code>archive.download.work_dir</code>。
+        一般タブの「作業フォルダ」とは別物で、VOD・チャット・Twitch のトークンはこちらに入る。
+        欄には解決後の絶対パスを出し、直下の注記へ「いま有効な場所 (空き / 取得物)」を添える。
+        取得物の実測はタブを開いたときと「参照…」で選んだときだけ行う
+        (打鍵のたびに測るとネットワークドライブで固まるため)。
+        場所を変えて「保存」を押すと「移す / 移さない / やめる」を尋ねる。
+      </li>
       <li>先頭タブ (一般) 選択中だけペイン左上の角丸が外れる (<code>theme.bind_tab_pane_corner</code>)。</li>
+      <li>
+        チュートリアルタブ (ver15 / 設計案) だけはグリッドを使わず、章 1 行ずつのカードを縦に積む。
+        「状態」は <strong>完了 / 未 / 予約中</strong> の 3 つで、
+        <code>setting.json</code> の <code>tutorial.state.done_chapters</code> /
+        <code>pending_chapters</code> から決める。
+        「最初からやり直す」は <code>state.reset()</code> (確認を 1 回出す)。
+        初回の自動表示 (<code>tutorial.auto_start</code>) は画面に出さない
+        (2026-12-09 の判断。設定画面を見に来た時点でもう初回ではない)。
+      </li>
+      <li>
+        チュートリアルの進行状態は、画面の「保存」を押さなくても<strong>その場で書く</strong>。
+        設定画面を開いたままチュートリアルが進んでも消えないよう、
+        <code>save_settings</code> の出口で <code>tutorial</code> 節はファイル側の値を採る
+        (ver15 resolve.md D3)。
+      </li>
+      <li>
+        <strong>PC性能判定 (ver16 / 設計案)</strong> も「保存」を押さなくてもその場で書く。
+        判定結果はアプリが書く状態であり、設定画面を「キャンセル」で閉じても測り直しに
+        ならないほうが手間が少ないため (<code>ffmpeg.hardware_probe</code> /
+        resolve2 §4)。<code>hardware_scope</code> は切り戻し用の値のため画面へ出さない。
+      </li>
+    </ul>
+  </div>
+
+  <!-- ============================================================
+       PC性能判定のモーダル (ver16 / 設計案 / resolve2 §9.3)
+       ============================================================ -->
+  <div class="win win--probe">
+    <div class="glow glow--a"></div>
+
+    <div class="titlebar">
+      <span class="title">PC性能判定</span>
+      <span class="caption-buttons"><span>&#10005;</span></span>
+    </div>
+
+    <div class="win-body">
+      <span class="step">GPU で書き出す速さを測っています&#8230;</span>
+      <div class="progress"><div class="chunk" style="width: 50%;"></div><div class="value">2 / 4</div></div>
+      <span class="note">測っているあいだ、PC が一時的に重くなることがあります。</span>
+      <div class="foot">
+        <div class="spacer"></div>
+        <button type="button" class="btn">中止</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="caption">
+    設定画面の「PC性能判定を実行」と、初回ウィザードの W5
+    (<a href="tutorial_wizard.html">チュートリアル (ウィザード)</a>) から<strong>同じものを出す</strong>。
+    置き場所が 2 か所あるため、独立したクラス (<code>src/gui/hwaccel_probe_dialog.py</code>) として
+    切り出す予定 (resolve2 §9.3)。作りは自動更新のダウンロード
+    (<code>main_window.py</code> の <code>QProgressDialog</code> + <code>Qt.WindowModal</code> +
+    ワーカースレッド) を踏襲する。
+    <ul>
+      <li>
+        段階は 4 つ。<code>使える GPU を探しています…</code> →
+        <code>GPU で書き出す速さを測っています…</code> →
+        <code>CPU で書き出す速さを測っています…</code> → <code>結果をまとめています…</code>
+        (<code>hwaccel.STEP_*</code> の 4 段をそのまま文言へ訳す / 実装済み)。
+      </li>
+      <li>
+        <strong>中止できる</strong>。走っている FFmpeg を止め、結果は書かない (未判定のまま残る)。
+        開発機では押してから 0.1 秒ほどで止まった。
+      </li>
+      <li>
+        終わったら <code>QMessageBox</code> で 1 行だけ伝える。
+        <strong>速さの倍率は出さない</strong> (resolve2 Q2。実測値はログと
+        <code>setting.json</code> にのみ残す)。
+      </li>
+      <li>開発機の実測で全体 <strong>6 秒前後</strong>。ウィザードでは「1 分ほど」と案内する (安全側)。</li>
+    </ul>
+  </div>
+
+  <div class="caption">
+    <strong>結果の 2 行 (resolve2 §3.1) は状態ごとに出し分ける。</strong>
+    ページでは「GPU が速い」状態を描いている
+    (テストで押さえるのは「判定中」を除く 6 状態 / resolve2 §10)。
+    <ul>
+      <li><code>未判定</code> — この PC: (未判定) / 「PC性能判定を実行」を押すと、CPU と GPU のどちらが速いかを測ります</li>
+      <li><code>判定中</code> — この PC: 測っています… (ボタンは「判定中…」で無効)</li>
+      <li><code>GPU が速い</code> — 書き出し: h264_qsv (GPU を使います) &larr; ページの状態</li>
+      <li><code>CPU が速い</code> — 書き出し: CPU (この PC では GPU より CPU のほうが速く書き出せました)</li>
+      <li><code>GPU が使えない</code> — 書き出し: CPU (この PC で使える GPU の書き出し機能が見つかりませんでした)</li>
+      <li><code>失敗で CPU 固定</code> — 書き出し: CPU (GPU での書き出しが 2 回失敗したため)</li>
+      <li><code>可否だけ判定済み</code> — 書き出し: h264_qsv (GPU。速さはまだ測っていません) &larr; 書き出しの直前に走る自動判定だけを通った場合</li>
     </ul>
   </div>
 

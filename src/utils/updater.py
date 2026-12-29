@@ -48,6 +48,18 @@ _SHA256_HEX_LEN = 64
 
 _USER_AGENT = "AutoEdit-Updater"
 
+# 起動中であることをインストーラへ知らせる mutex の名前 (error 20261229 §6-R3)。
+# **installer/AutoEdit.iss の AppMutex と必ず一致させること**。
+# セッション内で足りるので "Global\" は付けない (標準権限のまま作れる名前にする)。
+_APP_MUTEX_NAME = "StretheusAppMutex"
+# 作成した mutex のハンドル。プロセスが終わるまで保持する
+# (解放するとインストーラから「起動していない」ように見えてしまう)。
+_app_mutex_handle = None
+
+# 同梱データ側に置くビルド版数の目印 (src/main_window.spec が同梱する / §6-R5)。
+# exe の中の __version__ と突き合わせ、更新が中途半端に終わっていないか確かめる。
+_VERSION_MARKER_RELPATH = ("src", "version.txt")
+
 
 # "x.y.z" を整数タプル化する (v 接頭辞・前後空白を除去。数値化不能な部分は 0)
 def _parse_version(text):
@@ -62,6 +74,78 @@ def _parse_version(text):
 # remote が local より新しいバージョンなら True
 def is_newer(remote, local):
     return _parse_version(remote) > _parse_version(local)
+
+
+# 起動中であることをインストーラへ知らせる mutex を作る (error 20261229 §6-R3)。
+#
+# インストーラ (AppMutex=StretheusAppMutex) はこの mutex があるとき
+# 「アプリを終了してください」を出す。起動中のまま展開すると、実行中の exe や
+# 読み込み済み DLL を置き換えられず、更新が中途半端に終わるためである。
+#
+# プロセスが終われば OS が自動で解放する。明示的な解放は行わない
+# (解放すると起動中なのに «起動していない» ように見えてしまう)。
+# Windows 以外・取得失敗時は何もしない (更新機構自体が Windows 専用のため)。
+def hold_app_mutex():
+    global _app_mutex_handle
+    if _app_mutex_handle is not None:
+        return True
+    if not sys.platform.startswith("win"):
+        return False
+    try:
+        import ctypes      # noqa: PLC0415 (Windows でのみ使うため遅延 import)
+
+        handle = ctypes.windll.kernel32.CreateMutexW(None, False, _APP_MUTEX_NAME)
+    except Exception as e:  # noqa: BLE001 (作れなくても起動は続ける)
+        _logger.info("起動中を知らせる mutex を作れませんでした: %s", e)
+        return False
+    if not handle:
+        _logger.info("起動中を知らせる mutex を作れませんでした (ハンドルが空)。")
+        return False
+    _app_mutex_handle = handle
+    return True
+
+
+# 同梱データ側に書かれたビルド版数を返す (無ければ None)。
+# 凍結配布物では _internal/src/version.txt を指す。
+def bundled_version():
+    if not getattr(sys, "frozen", False):
+        return None
+    base = getattr(sys, "_MEIPASS", "")
+    if not base:
+        return None
+    path = os.path.join(base, *_VERSION_MARKER_RELPATH)
+    try:
+        # utf-8-sig: BOM 付きで書かれていても版数だけを取り出す
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read().strip()
+    except OSError as e:
+        _logger.info("同梱版数の目印を読めませんでした (判定しません): %s", e)
+        return None
+    return text or None
+
+
+# 更新が中途半端に終わっていないか確かめる (error 20261229 §6-R5)。
+#
+# PyInstaller onedir では **アプリのコードは exe の中** にあり、同梱データは
+# _internal/ に展開される。起動中のまま更新すると exe だけ置き換わらないことがあり
+# (実行中の exe は上書きできないため)、
+#   ・コード = 旧版 → 直したはずの不具合が直っていない
+#   ・更新チェックが毎回「新版あり」と言い続ける
+# という状態になる。ここで食い違いを見つけ、呼び出し側が案内を出せるようにする。
+#
+# 戻り値: 食い違っていれば {"code": <exe 側>, "bundled": <_internal 側>}、
+#         そろっている/判定できないときは None。
+def find_broken_update(current_version):
+    bundled = bundled_version()
+    if not bundled:
+        return None     # 目印の無い版 (本対応より前のビルド) では判定しない
+    if _parse_version(bundled) == _parse_version(current_version):
+        return None
+    _logger.warning(
+        "更新が完了していません: 本体(exe)=%s 同梱物(_internal)=%s。"
+        "起動中に展開された可能性があります (error 20261229)。",
+        current_version, bundled)
+    return {"code": str(current_version), "bundled": bundled}
 
 
 # 取得先 URL が想定どおりか確かめる (sec2 S1-c)。

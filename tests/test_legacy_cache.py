@@ -81,6 +81,34 @@ class FindReclaimableTest(unittest.TestCase):
             found = legacy_cache.find_reclaimable({}, min_bytes=512)
         self.assertEqual([item["bytes"] for item in found], [8192, 1024])
 
+    # 直前の置き場も探索先に入る (ver17 resolve §4.5)。
+    # 設定画面で置き場を変えて「移さない」を選ぶと、10〜25 GB がそこに残る。
+    def test_previous_work_dir_is_included(self):
+        previous = os.path.join(self.base, "previous_work")
+        os.makedirs(previous)
+        with open(os.path.join(previous, "vod_1.mp4"), "wb") as handle:
+            handle.write(b"x" * 4096)
+        settings = {"archive": {"download": {
+            "work_dir": os.path.join(self.base, "current_work"),
+            "work_dir_previous": previous}}}
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.base}), \
+                mock.patch.object(legacy_cache, "legacy_work_dir", return_value=""):
+            found = legacy_cache.find_reclaimable(settings, min_bytes=512)
+        self.assertEqual([item["path"] for item in found],
+                         [os.path.abspath(previous)])
+
+    # 直前の置き場が現行と同じなら挙げない (戻したときに自分を消させない)
+    def test_previous_same_as_current_is_ignored(self):
+        current = os.path.join(self.base, "current_work")
+        os.makedirs(current)
+        with open(os.path.join(current, "vod_1.mp4"), "wb") as handle:
+            handle.write(b"x" * 4096)
+        settings = {"archive": {"download": {
+            "work_dir": current, "work_dir_previous": current}}}
+        with mock.patch.dict(os.environ, {"LOCALAPPDATA": self.base}), \
+                mock.patch.object(legacy_cache, "legacy_work_dir", return_value=""):
+            self.assertEqual(legacy_cache.find_reclaimable(settings, min_bytes=512), [])
+
 
 class ReclaimTest(unittest.TestCase):
 
@@ -115,10 +143,15 @@ class WorkBaseDirTest(unittest.TestCase):
                 self.assertEqual(config.work_base_dir(),
                                  os.path.join(base, "Stretheus"))
 
-    # 絶対指定の利用者は移行の対象外 (自分で決めている)
-    def test_absolute_work_dir_has_no_legacy(self):
+    # 絶対指定でも旧い場所を返す (ver17 resolve §6)。
+    #
+    # 従来は「絶対指定 = 自分で決めている上級者」として空文字を返していたが、
+    # 設定画面から置き場を変えられるようになると**全員が絶対指定になる**ため、
+    # その前提では旧版の置き土産を誰も回収できなくなる。
+    def test_absolute_work_dir_still_points_at_the_old_place(self):
         settings = {"archive": {"download": {"work_dir": r"D:\mywork"}}}
-        self.assertEqual(config.legacy_work_dir(settings), "")
+        legacy = config.legacy_work_dir(settings)
+        self.assertTrue(legacy.endswith(os.path.join("settings", "archive_work")))
 
     # 相対指定なら旧い場所 (src/settings 配下) を指す
     def test_relative_work_dir_points_at_the_old_place(self):

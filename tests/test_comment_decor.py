@@ -18,8 +18,13 @@ from src.settings.settings_window import DEFAULT_SETTINGS
 
 
 # 既定設定の字幕セクション (横動画)
+#
+# 文字の大きさだけ 48px へ固定する。設計書 §6.1 の数値はこの大きさで
+# 計算してあるため、配布の既定 (subtitle.font_size) が変わっても
+# ここの数値が成り立つようにする (2026-12-27 に既定が 100 へ変わった)。
 def _cfg(**overrides):
     cfg = dict(DEFAULT_SETTINGS["subtitle"])
+    cfg["font_size"] = 48
     cfg.update(overrides)
     return cfg
 

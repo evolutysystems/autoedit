@@ -1,6 +1,6 @@
 # Stretheus (autoedit) 設計書
 
-最終更新日: 2026-11-30
+最終更新日: 2026-12-29
 対象バージョン: **v1.8.6** (`src/version.py` / `installer/AutoEdit.iss` と一致)
 対象: autoedit リポジトリ (配布名 **Stretheus**)
 
@@ -136,6 +136,7 @@ src/
 │   ├── vod_retention.py      取得 VOD の寿命管理
 │   ├── vod_rebase.py         Timeline 素材を元 VOD へ張り替え
 │   ├── legacy_cache.py       旧版が残したキャッシュの回収
+│   ├── work_dir_move.py      取得データの置き場の検証・移動・パス張り替え
 │   ├── features.py           採点用の特徴抽出 (音量 / 無音率)
 │   ├── comment_source.py     チャットの正規化・セル集計
 │   ├── marker_source.py      ストリームマーカー → 強制セクション
@@ -171,6 +172,10 @@ src/
 │   ├── project_library_dialog.py / project_resume_row.py / project_thumbnail.py
 │   ├── account_tab.py / subscription_window.py / points_indicator.py / billing_workers.py
 │   ├── theme.py             デザイントークンの唯一の出どころ (QSS 生成)
+│   ├── tutorial/            初回チュートリアル (§11)
+│   │   ├── state.py          進行状態 (Qt 非依存) / registry.py  部品の名前表
+│   │   ├── chapters.py       章と段の定義 (Qt 非依存) / overlay.py  暗転・穴・吹き出し
+│   │   └── wizard.py         初回ウィザード / settings_tab.py  設定画面のタブ
 │   └── timeline/            Timeline 編集画面 (view / controller / preview / ぼかし指定 ほか)
 ├── settings/
 │   ├── setting.json         設定の実体
@@ -315,6 +320,24 @@ Timeline を作らず、工程ごとに動画ファイルを作り替える。
   自己完結した時点でゴミ箱へ送る (1 本 10〜25GB を抱えさせない)。
   後から区間を足すときは `vod_range` が**必要な区間だけ**取り直す。
 
+* 取得データの置き場 (`archive.download.work_dir`) は設定画面「アーカイブ」タブで
+  変えられる (ver17)。一般タブの「作業フォルダ」(`general.work_directory`) とは
+  **別物**で、VOD・断片キャッシュ・チャット・Twitch のトークンはこちらに置かれる。
+  置き場を変えるときの決まりは `archive/work_dir_move.py` が持つ。
+
+  | 場面 | ふるまい |
+  |---|---|
+  | 欄の値 | 解決後の絶対パスを出す。空・既定と同じなら相対 `archive_work` へ畳んで保存する |
+  | 中身がある | 「移す / 移さない / やめる」を尋ねる (無断で移さない・消さない) |
+  | 移す | 同一ドライブは `os.replace`、別ドライブはコピー → 照合 → 元をゴミ箱。**元を先に消さない**。中止すれば巻き戻す |
+  | 断片キャッシュ `cache/` | 移さずゴミ箱へ (取り直せる・48GB 級になりうる) |
+  | 移したあと | 履歴 (`recent` / `recent_archive`)・`library.extra_dirs`・プロジェクト JSON 内の素材パスを張り替える |
+  | 移さない | `work_dir_previous` に旧パスを覚え、`legacy_cache_checked` を false へ戻して次回起動で回収を尋ねる |
+  | 実行中 | 変更しない (書いている途中のファイルが行方不明になるため) |
+
+  Twitch のトークンだけは「移さない」を選んでも引き継ぐ
+  (`config._migrate_token` が `work_dir_previous` → `legacy_work_dir` の順に探す)。
+
 * 区間の取り直し (`vod_range`) は **MPEG-TS (`.ts`) と fMP4 (`.mp4`) の両方**を扱う
   (error 20261118)。twitch-dl のキャッシュに残る 2 つのプレイリストは役割が違う。
 
@@ -384,7 +407,9 @@ Timeline 編集画面 / 字幕一覧 / アーカイブ結果画面の「DaVinci 
 | `blur_overlay` / `blur/*` | 囲んだ場所を追いかけてマスク動画を作り、`alphamerge` で焼き込む |
 | `watermark_overlay` | 透かしの描画 (`watermark.*`)。入れるか否かはサーバーの応答だけで決まる |
 | `concat_processor` | OP/ED の結合 (従来フロー)。解像度/SAR を揃えてから concat |
-| `ffmpeg_runner` | コマンド組み立て・実行・ffprobe (寸法 / 尺)・同梱 FFmpeg の可用性確認 |
+| `ffmpeg_runner` | コマンド組み立て・実行・ffprobe (寸法 / 尺)・同梱 FFmpeg の可用性確認・**GPU エンコーダの採否と `-crf` の読み替え・失敗時の CPU 再試行** |
+| `utils/hwaccel` | **GPU (ハードウェアエンコーダ) が使えるかの判定と、CPU との速さ比べ**。画面アダプタをレジストリから読み、候補を 6 フレームだけ実エンコードして確かめる (書き出しの直前に自動で 1 回)。「PC性能判定」ではさらに 1080p60 の 10 秒を GPU と CPU で書き出して速いほうを採る。結果は `ffmpeg.hardware_probe` に覚える | 
+| `gui/hwaccel_probe_dialog` | 「PC性能判定」のモーダル。ワーカースレッドで測り、4 段の進捗と中止を出す。設定画面と初回ウィザード W5 の双方から呼ぶ |
 
 ### 4.3 Timeline
 
@@ -523,6 +548,9 @@ Timeline
   `settings_window.DEFAULT_SETTINGS`** であり、`setting.json` だけに書いた新キーは
   `load_settings → save_settings` で消える。新しい設定を足すときは必ず両方を直す。
 * `load_settings(persist_new_keys=True)` が起動時に欠落キーを既定で補完し、一度だけ書き戻す。
+* **配布物に同梱する `setting.json` は `DEFAULT_SETTINGS` から生成する** (`main_window.spec` /
+  2026-12-27)。開発端末の `src/settings/setting.json` はビルドの入力にならないため、
+  そこを書き換えても利用者へは届かない。**配りたい既定は DEFAULT_SETTINGS へ書く。**
 * **実行時にだけ決まる値は保存しない。** 出力キャンバスの解決値
   (`ffmpeg.output_width/height/output_fps` の上書きと `output_reference_height`) は
   `apply_canvas_to_settings` が実行用コピーへ書くもので、`save_settings` が
@@ -534,7 +562,7 @@ Timeline
 * 設定画面に出さない項目がある (モデルのパス・しきい値・互換フラグなど)。
   それらは `setting.json` を直接編集して調整する。
 
-### 6.2 セクション一覧 (全 19)
+### 6.2 セクション一覧 (全 20)
 
 | セクション | 内容 | 主な利用者 |
 |---|---|---|
@@ -545,10 +573,10 @@ Timeline
 | `loudness` | 目標 I / TP / LRA、2 パス、出力の検証と補正 | 正規化 |
 | `preview` | 字幕プレビュー (尺・寸法・プリセット・音声) | 字幕一覧画面 |
 | `timeline` | 編集画面の全設定 (プロジェクト・トラック・SE トラック・文字寄せ・アニメーション・ショートカット・プレビュー・プロキシ・波形・UI 寸法・ヘルプ) | Timeline |
-| `ffmpeg` | 実行ファイルのパス、コーデック、出力寸法/FPS、品質プロファイル、進捗タイムアウト | 全 FFmpeg 実行 |
+| `ffmpeg` | 実行ファイルのパス、コーデック、出力寸法/FPS、品質プロファイル、進捗タイムアウト、**GPU 書き出し** (`hardware_encode` / `hardware_scope` / `hardware_probe` / `hardware_quality` / `hardware_measure`) | 全 FFmpeg 実行 |
 | `vertical` | 縦動画のキャンバス・字幕配置・切り抜き (crop) の既定 | 縦動画 |
 | `logging` | ログの出力先とレベル | 全体 |
-| `archive` | 取得 (twitch-dl)・認証・採点 (方式 A の重み)・マーカー・区間追加・見積り・クリップ処理・結合・イントロカード | 経路 B |
+| `archive` | 取得 (twitch-dl)・**取得データの置き場** (`download.work_dir`)・認証・採点 (方式 A の重み)・マーカー・区間追加・見積り・クリップ処理・結合・イントロカード | 経路 B |
 | `export` | DaVinci Resolve 出力 (形式・字幕モード・座標系) | Resolve 出力 |
 | `api` | Stretheus API のベース URL とタイムアウト | services |
 | `watermark` | 透かしの大きさ・不透明度・位置 | 出力 |
@@ -557,9 +585,10 @@ Timeline
 | `telemetry` | ログ送信の有無・保持日数・キュー上限・送信間隔 | ログ送信 |
 | `blur` | 機能の有効/無効、UI 表示、検出モデル、追従、描画、編集画面 | ぼかし |
 | `ui` | 言語・テーマ・アクセント・ガラスの不透明度・背景・メイン画面の寸法 | 画面全体 |
+| `tutorial` | 初回チュートリアル (有効/自動表示・章ごとの ON/OFF・コーチマークとウィザードの寸法) と**進行状態** `tutorial.state` (ウィザード完了・スキップ・完了した章・予約した章) | チュートリアル |
 
 `setting.json` には上記のほかに **AI 処理のセクション** (`ai` / `comment_match`) が
-あるが、採否が未定のため上の 19 には数えない (**付録 B.4**)。
+あるが、採否が未定のため上の 20 には数えない (**付録 B.4**)。
 
 ### 6.3 経路の分岐に効く代表キー
 
@@ -572,6 +601,8 @@ Timeline
 | `subtitle.enabled` | `true` | false でテロップ工程をスキップ |
 | `subtitle.review_enabled` | `true` | 従来フローで字幕一覧画面を出すか |
 | `subtitle.engine` | `whisper` | `none` または未導入で認識をスキップ (全体は継続) |
+| `archive.download.work_dir` | `archive_work` | **取得データの置き場**。相対なら `%LOCALAPPDATA%\Stretheus` 基準、絶対ならそのまま (`config.resolve_work_dir`)。設定画面「アーカイブ」タブから変更でき、変更時は中身を移すかを尋ねる (ver17) |
+| `archive.download.work_dir_previous` | `""` | 中身を移さずに置き場だけ変えたときの**直前の置き場** (絶対パス)。トークンの引き継ぎと、次回起動の回収確認に使う。回収した / 「残す」と決めたら空へ戻す |
 | `archive.clip_pipeline.*` | — | 切り抜きで無音カット / 字幕レビュー / 音量ダイアログを通すか |
 | `archive.combine.enabled` | `true` | クリップを 1 本へ結合するか |
 | `archive.scoring.target_mode` | `remaining` | 候補の積み上げの目標尺を**残り枠**で決める (完成尺 − 利用者が名指しした区間 / 付録 B.10)。`absolute` で ver16 までの「完成尺そのまま」へ戻る |
@@ -590,6 +621,12 @@ Timeline
   **移行フラグ**を足して 1 回だけ書き換える (`metric_migrated` / `ripple_delete_migrated` /
   `blackout_migrated` / `legacy_cache_checked` など)。
 * 既存キーの意味・型は変えない。意味を変えるときは新しいキーを足す。
+* **保存の出口で剥がす/守るもの** (`save_settings`)。画面は自分が読んだ設定を丸ごと
+  保存するため、ここへ寄せないと「開いたままだった画面」が値を巻き戻す。
+  - 実行時だけの出力キャンバス解決値は保存しない (ver11 resolve2 R2)。
+  - チュートリアルの進行状態 `tutorial.state` は**ファイル側の現行値を採る**
+    (ver15 resolve D3)。進行状態の書き込みは `save_tutorial_state()` が
+    ファイルを読み直して `tutorial.state` だけ差し替える。
 
 ---
 
@@ -640,6 +677,17 @@ Timeline
 `general.auto_update_check` が true なら起動時に GitHub Releases を確認し、新版があれば
 インストーラを取得して起動する (通信は `urllib` のみ、失敗は静かにスキップ)。
 
+**起動中のまま更新されると壊れる**ことへの備えを 3 つ持つ (error 20261229)。
+PyInstaller onedir ではアプリのコード一式が `Stretheus.exe` の中にあり、Windows は
+実行中の exe を上書きできないため、放っておくと「`_internal` だけ新版・コードは旧版」という
+半端な状態で完了してしまう (更新ダイアログが毎回出る / 直したはずの不具合が直らない)。
+
+| 仕掛け | 実体 | 役割 |
+|---|---|---|
+| 起動中の通知 | `updater.hold_app_mutex()` ↔ `AutoEdit.iss` の `AppMutex` | インストーラが「終了してください」を出せるようにする (名前は両方で一致させる) |
+| 退避してから展開 | `AutoEdit.iss` の `StashRunningExe` / 展開後の存在検証 | 起動中でも新しい exe を置けるようにし、置けなければ**中止**する |
+| 食い違いの検知 | `updater.find_broken_update()` ↔ `_internal/src/version.txt` (`main_window.spec` が同梱) | exe と同梱物の版がずれていたら案内を出し、更新チェックを止める |
+
 ---
 
 ## 8. エラー処理方針
@@ -667,7 +715,7 @@ AutoEditError
 | 区分 | 方針 |
 |---|---|
 | 入力不正 | 工程へ入る前に ffprobe で読めるかを確かめ、読めない理由を名指しして中断 |
-| 容量不足 | 作業先と出力先の両方を開始前に確認。足りなければ `DiskSpaceError` で即中断 (握り潰さない) |
+| 容量不足 | 作業先と出力先の両方を開始前に確認。足りなければ `DiskSpaceError` で即中断 (握り潰さない)。文言は**どの欄を直せばよいか**を名指しする (`disk.hint_for_label`: VOD 取得・区間取得 → アーカイブタブ「取得データの置き場」/ 作業フォルダ・出力先 → 一般タブの各欄 / ver17) |
 | FFmpeg 失敗 | 戻り値 != 0 を `FFmpegError` にし、コマンドと stderr 末尾をログへ |
 | OP/ED 未設定 | 例外にせずスキップして継続 |
 | 正規化・字幕・プロジェクト保存の失敗 | 記録して**続行**する (出力が作れなくなる失敗ではない) |
@@ -701,7 +749,72 @@ AutoEditError
 
 ---
 
-## 11. 配布・リリース
+## 11. 初回チュートリアル
+
+初めて起動した利用者へ、**実際の画面の上で**使い方を案内する (ver15)。
+3 つの層でできている。
+
+| 層 | 実体 | 役割 |
+|---|---|---|
+| ① ウィザード | `gui/tutorial/wizard.py` | 初回だけ出る 5 枚のダイアログ (ようこそ / ログイン / 保存先 / 2 つの用途 / PC 性能判定)。最終頁で CPU と GPU の速さを一度だけ測る |
+| ② コーチマーク | `gui/tutorial/overlay.py` | 本物の画面を暗転し、案内する部品だけ穴を空けて吹き出しを出す |
+| ③ 設定タブ | `gui/tutorial/settings_tab.py` | 設定画面の「チュートリアル」タブ。章ごとにいつでも出せる |
+
+### 11.1 章 (`chapters.py`)
+
+段 (`Step`) は **Qt を知らないデータ**で書く。文言は `lambda: tr(...)` なので、
+表示中に言語を切り替えてもその場で書き変わる。
+
+| 章 ID | 章 | 段 | 画面 | 出るきっかけ |
+|---|---|---|---|---|
+| `clip` | クリップ用の使い方 | 5 | メイン画面 / クリップ用タブ | 初回に自動 |
+| `archive` | アーカイブ切り抜き用の使い方 | 8 | メイン画面 / アーカイブ用タブ | 初回に自動 (`archive.enabled` が false なら出ない) |
+| `settings` | 設定画面の使い方 | 7 | メイン画面 → 設定画面 | 初回に自動 (窓をまたぐ唯一の章) |
+| `timeline` | Timeline 編集画面の使い方 | 14 | Timeline 編集画面 | **予約**。その画面を初めて開いたとき |
+| `archive_timeline` | 切り抜き編集画面の固有機能 | 5 | 切り抜き編集画面 | **予約**。その画面を初めて開いたとき |
+
+```
+初回起動 (is_first_run)
+  └ ウィザード W1〜W4
+        ├ 最後まで見た → clip → archive → settings を続けて出す
+        │                 timeline / archive_timeline は pending_chapters へ予約
+        └ スキップ      → 何も出さない (skipped = true)
+
+Timeline 編集画面 / 切り抜き編集画面の showEvent
+  └ run_pending(章) … 予約があればその場で 1 回だけ出す (取り出したら予約は消える)
+```
+
+### 11.2 指し示す仕組み
+
+* 画面側は `registry.register_targets({"clip.run_button": widget, ...})` で**部品を名前で登録**する
+  (弱参照。登録するだけで見た目も挙動も変わらない)。
+* `overlay.py` は対象の窓の子として 1 枚だけ作られ、
+  `setMask(窓 − 穴 + 吹き出し)` により**穴の内側のクリックは本物の部品へ届く**。
+* 対象が見つからない / 隠れている段は黙って飛ばす。
+  これから開く画面を指す段 (設定画面) だけ `tutorial.overlay.target_wait_ms` まで待つ。
+* 窓が閉じたら残りの段を予約へ戻し、次にその画面を開いたときに続きから出す。
+
+### 11.3 進行状態
+
+`setting.json` の `tutorial` 節に持つ (§6.2)。進行状態 `tutorial.state` だけは
+**保存の出口でファイル側の現行値を採る** (§6.4)。設定画面を開いたまま章が進んでも、
+その後の「保存」で進行状態が巻き戻らないようにするため。
+
+| キー | 中身 |
+|---|---|
+| `enabled` / `auto_start` | 機能ごとの有効・初回の自動表示 (どちらも画面には出さない) |
+| `chapters.<章 ID>` | 章ごとの ON/OFF (配布後に困った章だけ切れる) |
+| `state.wizard_done` / `skipped` | ウィザードを最後まで見たか / 途中で降りたか |
+| `state.done_chapters` / `pending_chapters` | 完了した章 / 予約した章 |
+| `overlay.*` / `wizard.*` | 暗転の濃さ・穴の余白・吹き出しの幅など、見た目の寸法 |
+
+初回かどうかは「まだ見ていない」だけでは決めない。更新で入った既存利用者にも
+`tutorial.state` は新しいキーとして足されるため、**使った痕跡**
+(保存先の設定・プロジェクトの履歴など) があれば初回とは見なさない。
+
+---
+
+## 12. 配布・リリース
 
 * PyInstaller の **onedir** で `Stretheus.exe` を作り (`src/main_window.spec`)、
   Inno Setup のダウンローダ型インストーラ (`installer/AutoEdit.iss`) で配る。
@@ -712,7 +825,7 @@ AutoEditError
 
 ---
 
-## 12. テスト方針
+## 13. テスト方針
 
 * フレームワークは**標準 `unittest`** のみ。実行は `python -m unittest discover -s tests`。
 * ネットワーク・GUI の実操作・実際の FFmpeg 実行には依存させない
@@ -722,7 +835,7 @@ AutoEditError
 
 ---
 
-## 13. 既知の未解決事項
+## 14. 既知の未解決事項
 
 | # | 項目 | 現状 |
 |---|---|---|

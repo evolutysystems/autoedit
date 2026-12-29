@@ -55,7 +55,8 @@ def finalize(intermediate_path, output_path):
             folder = os.path.dirname(os.path.abspath(output_path))
             raise DiskSpaceError(
                 disk.shortage_message(folder, disk.free_bytes(folder),
-                                      _size_or_zero(intermediate_path)),
+                                      _size_or_zero(intermediate_path),
+                                      hint=disk.hint_for_label("出力先")),
                 path=folder, free=disk.free_bytes(folder)) from e
         raise
     return output_path

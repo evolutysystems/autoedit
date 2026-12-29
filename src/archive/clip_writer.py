@@ -155,7 +155,8 @@ def export_intro_source(vod_path, clip_start, buffer_sec, dest, ffmpeg_cfg,
         dest,
     ]
     try:
-        ffmpeg_runner.execute(cmd, total_duration=length)
+        ffmpeg_runner.execute(cmd, total_duration=length,
+                              ffmpeg_settings=ffmpeg_cfg or {})
     except DiskSpaceError:
         _remove_file(dest)
         raise                   # 容量不足は継続しない (resolve.md §6-9)
@@ -382,7 +383,7 @@ def _build_intro_card(source, clip_start, theme, card, subtitle_cfg,
         "-fps_mode", "cfr", "-r", str(fps),
         out,
     ]
-    ffmpeg_runner.execute(cmd, total_duration=length)
+    ffmpeg_runner.execute(cmd, total_duration=length, ffmpeg_settings=ffmpeg_cfg)
     _logger.info("clip%d: イントロカード生成 (%.2fs, テーマ=%s)", index, length, theme)
     return out
 
@@ -411,7 +412,7 @@ def _build_tag_overlay(body_in, theme, card, subtitle_cfg,
         "-fps_mode", "cfr", "-r", str(fps),
         out,
     ]
-    ffmpeg_runner.execute(cmd, total_duration=duration)
+    ffmpeg_runner.execute(cmd, total_duration=duration, ffmpeg_settings=ffmpeg_cfg)
     _logger.info("clip%d: 左上テーマタグを焼き込み", index)
     return out
 
@@ -1283,7 +1284,10 @@ def write_clips(input_path, settings, clips, progress_cb=None, result_callback=N
 def _log_export(project_id, settings, started_at, success, cancelled=False, error=None):
     telemetry.export_finished(
         project_id, success, (time.monotonic() - started_at) * 1000.0,
-        settings=settings, cancelled=cancelled)
+        settings=settings, cancelled=cancelled,
+        # 実際に使ったエンコーダを載せる (ver16 resolve §10)。
+        # CPU のままなら "" が返り、telemetry 側が ffmpeg.video_codec へ落とす。
+        codec=ffmpeg_runner.hardware_encoder(settings.get("ffmpeg", {})))
     if error is not None:
         telemetry.report_error("clip_writer", error)
 
@@ -1296,6 +1300,9 @@ def _write_clips(input_path, settings, clips, progress_cb=None, result_callback=
     stage_timer.reset()
     started_at = time.monotonic()
     ffmpeg_runner.ensure_available(settings.get("ffmpeg", {}))
+    # GPU を使えるかを 1 回だけ判定する (ver16 resolve §2.1)
+    ffmpeg_runner.prepare_hardware_encode(settings.get("ffmpeg", {}),
+                                          progress_cb=progress_cb)
     # 出力キャンバスを素材等倍へ解決し、実行用の設定コピーへ書き戻す (resolve3 R2)。
     # これで ffmpeg.output_* を読む既存の全工程が解決値を見る。
     # setting.json の保存値は変えない (deepcopy するため)。

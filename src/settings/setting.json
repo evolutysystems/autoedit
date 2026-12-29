@@ -559,8 +559,54 @@
         ],
         "intermediate_preset": "",
         "intermediate_crf": "",
+        "progress_timeout_sec": 600,
         "quality_profile": "custom",
-        "progress_timeout_sec": 600
+        "hardware_encode": "auto",
+        "hardware_scope": "all",
+        "hardware_probe": {
+            "fingerprint": "Intel(R) Graphics|32.0.101.8991/1.9.0/D:\\app\\bin\\ffmpeg.exe:223322624:1773310475",
+            "encoder": "h264_qsv",
+            "checked_at": "2026-12-29T13:06:00",
+            "failures": 0,
+            "measured": false,
+            "gpu_ms": 0,
+            "cpu_ms": 0
+        },
+        "hardware_measure": {
+            "size": "1920x1080",
+            "rate": 60,
+            "duration_sec": 10,
+            "timeout_sec": 180
+        },
+        "hardware_quality": {
+            "h264_qsv": {
+                "quality_opt": "-global_quality",
+                "quality": 20,
+                "intermediate_quality": 18,
+                "preset": "medium",
+                "extra": []
+            },
+            "h264_nvenc": {
+                "quality_opt": "-cq",
+                "quality": 23,
+                "intermediate_quality": 20,
+                "preset": "p4",
+                "extra": [
+                    "-rc",
+                    "vbr"
+                ]
+            },
+            "h264_amf": {
+                "quality_opt": "-qp_i",
+                "quality": 22,
+                "intermediate_quality": 20,
+                "preset": "",
+                "extra": [
+                    "-rc",
+                    "cqp"
+                ]
+            }
+        }
     },
     "vertical": {
         "enabled": true,
@@ -605,6 +651,7 @@
             "vod_format": "source",
             "chat_source": "twitch-dl",
             "work_dir": "archive_work",
+            "work_dir_previous": "",
             "vod_quality_fallback": true,
             "keep_source_days": 0,
             "keep_cache_on_error": false,
@@ -1439,6 +1486,47 @@
             "drop_zone_ratio": 0.6,
             "drop_zone_min_height_px": 140,
             "show_file_row": false
+        }
+    },
+    "tutorial": {
+        "enabled": true,
+        "auto_start": true,
+        "version": 1,
+        "manual_url": "",
+        "state": {
+            "wizard_done": false,
+            "skipped": true,
+            "done_chapters": [],
+            "pending_chapters": [],
+            "seen_version": 0
+        },
+        "chapters": {
+            "clip": true,
+            "archive": true,
+            "settings": true,
+            "timeline": true,
+            "archive_timeline": true
+        },
+        "overlay": {
+            "dim_opacity": 0.55,
+            "hole_padding_px": 8,
+            "hole_radius_px": 10,
+            "bubble_width_px": 360,
+            "bubble_margin_px": 16,
+            "follow_interval_ms": 200,
+            "advance_keys": [
+                "Return",
+                "Enter",
+                "Right"
+            ],
+            "skip_key": "Escape",
+            "target_wait_ms": 2000
+        },
+        "wizard": {
+            "width_px": 720,
+            "height_px": 520,
+            "login_timeout_sec": 180,
+            "suggest_project_subdir": "Stretheus/projects"
         }
     }
 }
