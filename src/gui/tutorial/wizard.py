@@ -3,7 +3,7 @@
 # 初めて起動した利用者へ、**決めごと**だけを順に尋ねる別窓である。
 #   W1 ようこそ   … 何ができるアプリかと、所要時間とスキップの案内
 #   W2 ログイン   … Twitch / Google / あとで (拒否できることを明記する)
-#   W3 保存先     … プロジェクト / 動画出力 / 一時保存先 (archive_work との違いも)
+#   W3 保存先     … プロジェクト / 動画出力 / 一時保存先 / 取得データの置き場
 #   W4 2 つの用途 … クリップ用 と アーカイブ切り抜き用
 #   W5 PC 性能判定 … CPU と GPU のどちらが速いかを測る (ver16 resolve2 §9)
 #
@@ -36,6 +36,7 @@ from .. import theme
 from . import state
 from ...i18n import tr
 from ...services import telemetry
+from ...archive import work_dir_move
 from ...settings.settings_window import save_directory_settings
 from ...utils import disk
 from ...utils.logger import get_logger
@@ -296,7 +297,16 @@ class TutorialWizard(QDialog):
             self, tr("一時保存先 (作業フォルダ)"),
             tr("処理中の中間ファイルの置き場。空欄のままでも進めます。"),
             placeholder=tr("(空欄 = Windows の一時フォルダ)"))
-        for row in (self.project_row, self.output_row, self.work_row):
+        # 取得データの置き場 (ver17 resolve 追補 / 2026-12-29 の報告)。
+        # 1 本 10〜25 GB と**この製品でいちばん大きい**のに、ここに無かったため
+        # 「保存先は全部 D: にしたのに VOD だけ C: で容量不足」が起きていた。
+        self.archive_row = _PathRow(
+            self, tr("取得データの置き場"),
+            tr("取得した配信 (VOD)・チャット・Twitch のログイン情報の置き場。"
+               "1 本 10〜25 GB になるため、空きの大きいドライブを選んでください。"),
+            placeholder=tr("(空欄 = {path})", path=work_dir_move.default_work_dir()))
+        for row in (self.project_row, self.output_row, self.work_row,
+                    self.archive_row):
             layout.addLayout(row.build(self))
             row.edit.textChanged.connect(self._update_paths_note)
 
@@ -312,12 +322,13 @@ class TutorialWizard(QDialog):
         layout.addWidget(self.paths_note)
 
         layout.addStretch(1)
-        # archive_work は保存先のどれとも別物である (§0.3 / 利用者の疑問への答え)
+        # 取得データの置き場は、ここで決めたあとも設定画面から変えられる (§0.3)
         layout.addWidget(self._paragraph(tr(
-            "取得した配信 (VOD) は上のどれとも別の場所に置かれます "
-            "(置き場は設定画面「アーカイブ」タブの「取得データの置き場」で変えられます)。\n"
-            "1 本 10〜25 GB になるため、不要になったら「アーカイブ切り抜き用」タブの"
-            "「取得データを削除」から回収してください。"), note=True))
+            "取得した配信 (VOD) は 1 本 10〜25 GB になります。"
+            "不要になったら「アーカイブ切り抜き用」タブの「取得データを削除」から"
+            "回収してください。\n"
+            "あとから変えるときは、設定画面「アーカイブ」タブの「取得データの置き場」です"
+            "(そちらは既にある取得データを移せます)。"), note=True))
         return page
 
     # W4 2 つの用途
@@ -622,6 +633,10 @@ class TutorialWizard(QDialog):
         self.output_row.edit.setText(output_dir or _videos_dir())
         # 一時保存先は空のまま見せる (空 = Windows の一時フォルダ / Q10)
         self.work_row.edit.setText(str(general.get("work_directory", "") or "").strip())
+        # 取得データの置き場は**いまどこか**を絶対パスで見せる (設定画面と同じ)。
+        # 空欄で見せると「C: に 25 GB 置かれる」ことに気づけないためである。
+        self.archive_row.edit.setText(
+            work_dir_move.current_work_dir(self._settings or {}))
 
     # 空き容量と、作れないパスの注意を出し直す
     def _update_paths_note(self):
@@ -637,29 +652,106 @@ class TutorialWizard(QDialog):
         else:
             note = tr("一時保存先の空き: {free} (必要 {required} GB)",
                       free=disk.human(free), required=required)
+        # 取得データの置き場は容量がそのまま詰まる所なので、空きを別行で出す
+        note = note + "\n" + self._archive_note()
         if bad:
             # 作れないパスは知らせるが、進行は止めない (§6.3)
             note = tr("作れない場所が指定されています: {names}", names="、".join(bad)) \
                 + "\n" + note
         self.paths_note.setText(note)
 
+    # 取得データの置き場についての 1 行 (空き / 入力の誤り / 移さない旨)
+    #
+    # ウィザードでは中身を移さない。10〜25 GB の移動は時間がかかり、
+    # 途中で閉じられる画面でやることではないためである (移動は設定画面の仕事)。
+    # 代わりに旧フォルダを覚えて、次の起動で回収を尋ねる。
+    def _archive_note(self):
+        text = self.archive_row.text()
+        error = work_dir_move.validate_input(text)
+        if error:
+            return error
+        target = work_dir_move.resolve_input(text)
+        free = disk.free_bytes(target)
+        if free is None:
+            line = tr("空き容量を確認できません: {path}", path=target)
+        else:
+            line = tr("取得データの置き場の空き: {free}", free=disk.human(free))
+        old_dir = work_dir_move.current_work_dir(self._settings or {})
+        if work_dir_move.same_path(old_dir, target):
+            return line
+        plan = work_dir_move.plan_move(old_dir, target)
+        total = plan["bytes"] + plan["cache_bytes"]
+        if total <= 0:
+            return line
+        return line + "\n" + tr(
+            "いまの置き場に {size} あります。ここでは移しません "
+            "(設定画面「アーカイブ」タブから移せます)。", size=disk.human(total))
+
     # 決めた値をその場で setting.json へ書く (閉じ忘れても残る / §6.3)
     def _save_paths(self):
         project_dir = self.project_row.text()
         output_dir = self.output_row.text()
         work_dir = self.work_row.text()
+        archive_dir, archive_previous, recheck = self._archive_work_dir_change()
         save_directory_settings(project_dir=project_dir, output_dir=output_dir,
-                                work_dir=work_dir)
+                                work_dir=work_dir,
+                                archive_work_dir=archive_dir,
+                                archive_work_dir_previous=archive_previous,
+                                legacy_cache_checked=recheck)
         # 開いている画面が古い値を持たないよう、手元の設定へも反映する
         self._settings.setdefault("timeline", {})["project_dir"] = project_dir
         general = self._settings.setdefault("general", {})
         general["output_directory"] = output_dir
         general["work_directory"] = work_dir
+        if archive_dir is not None:
+            download = self._settings.setdefault("archive", {}) \
+                .setdefault("download", {})
+            download["work_dir"] = archive_dir
+            if archive_previous is not None:
+                download["work_dir_previous"] = archive_previous
+            if recheck is not None:
+                download["legacy_cache_checked"] = recheck
         self._paths_saved = True
         # パスは個人情報を含むため値は記録しない (§10)
-        _logger.info("チュートリアル: 保存先を決めました (プロジェクト %s / 出力 %s / 一時 %s)",
+        _logger.info("チュートリアル: 保存先を決めました "
+                     "(プロジェクト %s / 出力 %s / 一時 %s / 取得データ %s)",
                      "指定" if project_dir else "空", "指定" if output_dir else "空",
-                     "指定" if work_dir else "空")
+                     "指定" if work_dir else "空",
+                     "変更" if archive_dir is not None else "そのまま")
+
+    # 取得データの置き場の変更ぶんを決める (ver17 resolve 追補)
+    #
+    # 戻り値: (保存する値, 旧置き場の記憶, 回収を尋ね直すか)。
+    #         変えないときは (None, None, None) で、呼び先は何も触らない。
+    #
+    # 守ること:
+    #   ・入力が壊れていたら**書かない** (ウィザードは進行を止めない / §6.3)
+    #   ・中身は移さない。旧フォルダを覚えて次回起動で回収を尋ねる
+    #   ・Twitch のログインだけは引き継ぐ (置き場を変えた瞬間にログアウトさせない)
+    def _archive_work_dir_change(self):
+        text = self.archive_row.text()
+        if work_dir_move.validate_input(text):
+            return None, None, None
+        old_dir = work_dir_move.current_work_dir(self._settings or {})
+        new_dir = work_dir_move.resolve_input(text)
+        if work_dir_move.same_path(old_dir, new_dir):
+            return None, None, None
+        if work_dir_move.validate_change(old_dir, new_dir):
+            return None, None, None
+        try:
+            os.makedirs(new_dir, exist_ok=True)
+        except OSError:
+            _logger.warning("取得データの置き場を作れませんでした (設定は変えません)",
+                            exc_info=True)
+            return None, None, None
+        work_dir_move.copy_token(old_dir, new_dir)
+        plan = work_dir_move.plan_move(old_dir, new_dir)
+        has_contents = bool(plan["files"] or plan["cache"])
+        _logger.info("チュートリアル: 取得データの置き場を変えました (中身は移さない / 残り %s)",
+                     "あり" if has_contents else "なし")
+        return (work_dir_move.normalize_for_save(text),
+                old_dir if has_contents else "",
+                False if has_contents else None)
 
     # 最後まで見たか (呼び出し側が「このあと章を出すか」を決めるために使う)
     def was_completed(self):

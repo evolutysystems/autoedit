@@ -9,11 +9,13 @@
 #   ・最後まで見た / スキップ / × の区別が進行状態へ正しく出ること (Q7)
 import copy
 import os
+import tempfile
 import unittest
 from unittest import mock
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from src.archive import work_dir_move
 from src.gui.tutorial import state
 from src.settings import settings_window as sw
 
@@ -147,11 +149,94 @@ class WizardTest(unittest.TestCase):
         dialog.output_row.edit.setText(r"D:\videos")
         dialog.work_row.edit.setText("")
         dialog._on_next()
+        # 取得データの置き場は触っていないため None (ver17 resolve 追補)
         self.save_paths.assert_called_once_with(
-            project_dir=r"D:\projects", output_dir=r"D:\videos", work_dir="")
+            project_dir=r"D:\projects", output_dir=r"D:\videos", work_dir="",
+            archive_work_dir=None, archive_work_dir_previous=None,
+            legacy_cache_checked=None)
         # 開いている画面が古い値を持たないよう、手元の設定にも入る
         self.assertEqual(self.settings["timeline"]["project_dir"], r"D:\projects")
         self.assertEqual(self.settings["general"]["output_directory"], r"D:\videos")
+
+    # 取得データの置き場 (ver17 resolve 追補 / 2026-12-29 の報告)
+    #
+    # ここに欄が無かったため、保存先を 3 つとも D: にしたのに VOD だけ C: へ行き、
+    # 「空き容量が足りません」で止まっていた。
+
+    # いまの置き場を絶対パスで見せる (空欄で見せると C: に気づけない)
+    def test_archive_row_shows_the_current_folder(self):
+        dialog = self._wizard()
+        self.assertEqual(os.path.normpath(dialog.archive_row.text()),
+                         os.path.normpath(work_dir_move.default_work_dir()))
+        self.assertIn("archive_work", dialog.archive_row.text())
+
+    # 変えたら archive.download.work_dir として保存される
+    def test_archive_row_is_saved(self):
+        with tempfile.TemporaryDirectory() as base:
+            target = os.path.join(base, "archive_work")
+            dialog = self._wizard()
+            dialog._pages.setCurrentIndex(wizard.PAGE_PATHS)
+            dialog.archive_row.edit.setText(target)
+            dialog._on_next()
+            kwargs = self.save_paths.call_args.kwargs
+            self.assertEqual(os.path.normpath(kwargs["archive_work_dir"]),
+                             os.path.normpath(target))
+            # 手元の設定にも入る (この後に開く画面が古い値を持たない)
+            self.assertEqual(
+                os.path.normpath(
+                    self.settings["archive"]["download"]["work_dir"]),
+                os.path.normpath(target))
+            self.assertTrue(os.path.isdir(target))
+
+    # 中身は移さない。旧フォルダを覚えて、次回起動で回収を尋ねる
+    def test_old_folder_is_remembered_when_it_has_data(self):
+        with tempfile.TemporaryDirectory() as base:
+            old_dir = os.path.join(base, "old")
+            os.makedirs(old_dir)
+            with open(os.path.join(old_dir, "vod_1.mp4"), "wb") as f:
+                f.write(b"x" * 16)
+            self.settings["archive"]["download"]["work_dir"] = old_dir
+            self.settings["archive"]["download"]["legacy_cache_checked"] = True
+            new_dir = os.path.join(base, "new")
+            dialog = self._wizard()
+            dialog._pages.setCurrentIndex(wizard.PAGE_PATHS)
+            dialog.archive_row.edit.setText(new_dir)
+            # 注記で「移しません」と知らせる
+            self.assertIn("移しません", dialog.paths_note.text())
+            dialog._on_next()
+            kwargs = self.save_paths.call_args.kwargs
+            self.assertEqual(os.path.normpath(kwargs["archive_work_dir_previous"]),
+                             os.path.normpath(old_dir))
+            self.assertIs(kwargs["legacy_cache_checked"], False)
+            # 元は動かさない (取得に何時間もかかる素材を黙って動かさない)
+            self.assertTrue(os.path.isfile(os.path.join(old_dir, "vod_1.mp4")))
+
+    # Twitch のログインは引き継ぐ (置き場を変えた瞬間にログアウトさせない)
+    def test_token_follows_the_new_folder(self):
+        with tempfile.TemporaryDirectory() as base:
+            old_dir = os.path.join(base, "old")
+            os.makedirs(old_dir)
+            with open(os.path.join(old_dir, "twitch_token.json"), "w",
+                      encoding="utf-8") as f:
+                f.write('{"access_token": "dummy"}')
+            self.settings["archive"]["download"]["work_dir"] = old_dir
+            new_dir = os.path.join(base, "new")
+            dialog = self._wizard()
+            dialog._pages.setCurrentIndex(wizard.PAGE_PATHS)
+            dialog.archive_row.edit.setText(new_dir)
+            dialog._on_next()
+            self.assertTrue(
+                os.path.isfile(os.path.join(new_dir, "twitch_token.json")))
+
+    # 相対パスなど壊れた入力は知らせるだけで、設定には書かない
+    def test_bad_archive_path_is_not_saved(self):
+        dialog = self._wizard()
+        dialog._pages.setCurrentIndex(wizard.PAGE_PATHS)
+        dialog.archive_row.edit.setText("archive_work")      # 相対は不可
+        self.assertTrue(dialog.paths_note.text())
+        dialog._on_next()
+        self.assertEqual(dialog._pages.currentIndex(), wizard.PAGE_USAGE)
+        self.assertIsNone(self.save_paths.call_args.kwargs["archive_work_dir"])
 
     # 作れないパスは知らせるが、進行は止めない (§6.3)
     def test_bad_path_warns_but_does_not_block(self):
@@ -171,7 +256,9 @@ class WizardTest(unittest.TestCase):
             row.edit.setText("")
         dialog._on_next()
         self.save_paths.assert_called_once_with(
-            project_dir="", output_dir="", work_dir="")
+            project_dir="", output_dir="", work_dir="",
+            archive_work_dir=None, archive_work_dir_previous=None,
+            legacy_cache_checked=None)
 
     # 最後まで見たら、ウィザード完了と予約の章が進行状態へ書かれる (§4.3)
     def test_finish_marks_done_and_arms_deferred(self):

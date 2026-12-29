@@ -650,6 +650,8 @@ CATALOG = {
     '参照...': 'Browse...',
     '参照…': 'Browse…',
     '取り消す': 'Cancel',
+    '取得した配信 (VOD)・チャット・Twitch のログイン情報の置き場。1 本 10〜25 GB になるため、空きの大きいドライブを選んでください。': 'Where downloaded streams (VODs), chat and the Twitch sign-in are kept. Each stream takes 10 to 25 GB, so pick a drive with room.',
+    '取得した配信 (VOD) は 1 本 10〜25 GB になります。不要になったら「アーカイブ切り抜き用」タブの「取得データを削除」から回収してください。\nあとから変えるときは、設定画面「アーカイブ」タブの「取得データの置き場」です(そちらは既にある取得データを移せます)。': 'Each downloaded stream (VOD) takes 10 to 25 GB. Once you no longer need one, reclaim the space from "Delete downloaded data" on the "Archive clips" tab.\nTo change this later, use "Downloaded data folder" on the "Archive" tab of the settings (that one can also move the data you already have).',
     '取得した区間が途切れています（{previous} の次が {current}）。\nもう一度お試しください。': 'The downloaded range has a gap ({current} follows {previous}).\nPlease try again.',
     '取得した区間に読めないファイルが混ざっています: {name}': 'The downloaded range contains a file that cannot be read: {name}',
     '取得した区間のファイルが見つかりません: {path}': 'The files for the downloaded range were not found: {path}',
@@ -668,6 +670,7 @@ CATALOG = {
     '取得した配信データはありません': 'No downloaded stream data.',
     '取得する区間が短すぎます。': 'The range to download is too short.',
     '取得できた区間が指定範囲に足りません（取得 {got_start:.1f}→{got_end:.1f} 秒 / 指定 {start:.1f}→{end:.1f} 秒）。': 'The downloaded range does not cover what you asked for (downloaded {got_start:.1f}→{got_end:.1f}s / requested {start:.1f}→{end:.1f}s).',
+    'いまの置き場に {size} あります。ここでは移しません (設定画面「アーカイブ」タブから移せます)。': 'There is {size} in the current folder. It is not moved here (you can move it from the "Archive" tab of the settings).',
     '取得データを削除': 'Delete downloaded data',
     '取得済みの配信データを使います': 'Using the stream data that was already downloaded.',
     '右': 'Right',
@@ -1344,6 +1347,7 @@ CATALOG = {
         '- You can measure again later from Settings - General - PC performance check.',
 
     # 取得データの置き場 (ver17 resolve §8)
+    '取得データの置き場の空き: {free}': 'Free space where downloaded data goes: {free}',
     '取得データの置き場': 'Downloaded data folder',
     '取得データ': 'Downloaded data',
     '置き場': 'Folder',

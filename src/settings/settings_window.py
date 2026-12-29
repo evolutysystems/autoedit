@@ -2361,7 +2361,16 @@ def save_tutorial_state(state):
 # 置き場は設定画面の一般タブと**同じキー**である (D1)。
 #   project_dir: timeline.project_dir / output_dir: general.output_directory
 #   work_dir   : general.work_directory
-def save_directory_settings(project_dir=None, output_dir=None, work_dir=None):
+#
+# 取得データの置き場 (archive.download.work_dir) もここから書く
+# (ver17 resolve 追補 / 2026-12-29 の報告)。利用者にとって一番大きいのはこれで、
+# ウィザードで保存先を決めたのに VOD だけ C: へ行く、という取り違えが起きていた。
+#   archive_work_dir         : archive.download.work_dir (normalize_for_save 済みの値)
+#   archive_work_dir_previous: archive.download.work_dir_previous (旧置き場の記憶)
+#   legacy_cache_checked     : archive.download.legacy_cache_checked (回収を尋ね直す)
+def save_directory_settings(project_dir=None, output_dir=None, work_dir=None,
+                            archive_work_dir=None, archive_work_dir_previous=None,
+                            legacy_cache_checked=None):
     data = _read_settings_file()
     if not isinstance(data, dict):
         data = copy.deepcopy(DEFAULT_SETTINGS)
@@ -2379,6 +2388,23 @@ def save_directory_settings(project_dir=None, output_dir=None, work_dir=None):
         general["output_directory"] = str(output_dir).strip()
     if work_dir is not None:
         general["work_directory"] = str(work_dir).strip()
+    # 取得データの置き場 (archive 節)。渡されたキーだけ差し替える。
+    if (archive_work_dir is not None or archive_work_dir_previous is not None
+            or legacy_cache_checked is not None):
+        archive = data.get("archive")
+        if not isinstance(archive, dict):
+            archive = {}
+            data["archive"] = archive
+        download = archive.get("download")
+        if not isinstance(download, dict):
+            download = {}
+            archive["download"] = download
+        if archive_work_dir is not None:
+            download["work_dir"] = str(archive_work_dir).strip()
+        if archive_work_dir_previous is not None:
+            download["work_dir_previous"] = str(archive_work_dir_previous).strip()
+        if legacy_cache_checked is not None:
+            download["legacy_cache_checked"] = bool(legacy_cache_checked)
     try:
         _write_settings_file(data)
     except OSError:

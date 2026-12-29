@@ -5,9 +5,9 @@
         "opening_enabled": false,
         "ending_video": "",
         "ending_enabled": false,
-        "output_directory": "",
+        "output_directory": "D:\\stretheus\\output",
         "auto_update_check": true,
-        "work_directory": "",
+        "work_directory": "D:\\stretheus\\work",
         "min_free_space_gb": 20,
         "cleanup_stale_work_hours": 24
     },
@@ -211,7 +211,7 @@
     },
     "timeline": {
         "enabled": true,
-        "project_dir": "",
+        "project_dir": "D:\\stretheus\\project",
         "project_suffix": ".timeline.json",
         "autosave_sec": 0,
         "keep_project_file": true,
@@ -248,6 +248,7 @@
             ],
             "archive_suffix": ".archive",
             "recent_archive": [
+                "D:\\stretheus\\project\\vod_2941258823.archive.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2916963434.archive.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2910070011.archive.timeline.json",
                 "C:\\Users\\evolu\\AppData\\Local\\Stretheus\\archive_work\\vod_2912229276.archive.timeline.json"
@@ -338,7 +339,7 @@
             "archive_graph_dock_redock_when_hidden": true,
             "remember_window_geometry": true,
             "window_geometry": {
-                "archive": "AdnQywADAAAAAAQ5AAAA9gAACTgAAAUlAAAEOQAAARUAAAk4AAAFJQAAAAAAAAAADXAAAAQ5AAABFQAACTgAAAUl",
+                "archive": "AdnQywADAAAAAAI9AAAAHAAABzwAAARqAAACPQAAADsAAAc8AAAEagAAAAAAAAAAB4AAAAI9AAAAOwAABzwAAARq",
                 "clip": "AdnQywADAAAAAATOAAAAAAAACc0AAAVtAAAEzgAAAB8AAAnNAAAFbQAAAAAAAAAADXAAAATOAAAAHwAACc0AAAVt"
             },
             "splitter_state": {
@@ -352,7 +353,7 @@
                 }
             },
             "window_min_visible_px": 120,
-            "archive_dock_state": "AAAA/wAAAAD9AAAAAQAAAAIAAATqAAAA3PwBAAAAAfsAAAAiAGEAcgBjAGgAaQB2AGUAUwBjAG8AcgBlAEcAcgBhAHAAaAEAAAAAAAAE6gAAAG8A////AAAE6gAAAvcAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
+            "archive_dock_state": "AAAA/wAAAAD9AAAAAQAAAAIAAATqAAAA3PwBAAAAAfsAAAAiAGEAcgBjAGgAaQB2AGUAUwBjAG8AcgBlAEcAcgBhAHAAaAEAAAAAAAAE6gAAAG8A////AAAE6gAAAxYAAAAEAAAABAAAAAgAAAAI/AAAAAA=",
             "subtitle_color_swatch_width_px": 28,
             "subtitle_align_button_width_px": 56
         },
@@ -553,13 +554,14 @@
         ],
         "intermediate_preset": "",
         "intermediate_crf": "",
+        "progress_timeout_sec": 600,
         "quality_profile": "custom",
         "hardware_encode": "auto",
         "hardware_scope": "all",
         "hardware_probe": {
-            "fingerprint": "",
-            "encoder": "",
-            "checked_at": "",
+            "fingerprint": "Intel(R) Graphics|32.0.101.8991/1.9.0/D:\\app\\bin\\ffmpeg.exe:223322624:1773310475",
+            "encoder": "h264_qsv",
+            "checked_at": "2026-12-29T13:06:00",
             "failures": 0,
             "measured": false,
             "gpu_ms": 0,
@@ -599,8 +601,7 @@
                     "cqp"
                 ]
             }
-        },
-        "progress_timeout_sec": 600
+        }
     },
     "vertical": {
         "enabled": true,
@@ -644,7 +645,7 @@
             "twitch_dl_path": "twitch-dl",
             "vod_format": "source",
             "chat_source": "twitch-dl",
-            "work_dir": "archive_work",
+            "work_dir": "D:\\stretheus\\archive",
             "work_dir_previous": "",
             "vod_quality_fallback": true,
             "keep_source_days": 0,
@@ -927,7 +928,7 @@
         "manual_url": "",
         "state": {
             "wizard_done": false,
-            "skipped": false,
+            "skipped": true,
             "done_chapters": [],
             "pending_chapters": [],
             "seen_version": 0

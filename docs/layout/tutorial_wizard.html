@@ -247,15 +247,29 @@
             システムドライブが狭いときは別ドライブを指定できます。空欄のままでも進めます。
           </span>
 
+          <span class="label">取得データの置き場</span>
+          <div class="row">
+            <input class="field grow" type="text" value="C:/Users/you/AppData/Local/Stretheus/archive_work">
+            <button type="button" class="btn">参照&#8230;</button>
+          </div>
+          <span class="note span2" style="font-size: 11px;">
+            取得した配信 (VOD)・チャット・Twitch のログイン情報の置き場。
+            1 本 10〜25 GB になるため、空きの大きいドライブを選んでください。
+          </span>
+
           <span class="label"></span>
-          <span class="note" style="font-size: 11px;">空き容量: C: 残り 128.4 GB (必要 20 GB)</span>
+          <span class="note" style="font-size: 11px;">
+            一時保存先の空き: 128.4 GB (必要 20 GB)<br>
+            取得データの置き場の空き: 13.7 GB<br>
+            いまの置き場に 29.1 GB あります。ここでは移しません (設定画面「アーカイブ」タブから移せます)。
+          </span>
         </div>
 
         <p class="note">
-          取得した配信 (VOD) は上のどれとも別で、
-          <strong>%LOCALAPPDATA%\Stretheus\archive_work</strong> に置かれます。
-          1 本 10〜25 GB になるため、不要になったら
-          「アーカイブ切り抜き用」タブの<strong>「取得データを削除」</strong>から回収してください。
+          取得した配信 (VOD) は 1 本 10〜25 GB になります。不要になったら
+          「アーカイブ切り抜き用」タブの<strong>「取得データを削除」</strong>から回収してください。<br>
+          あとから変えるときは、設定画面「アーカイブ」タブの<strong>「取得データの置き場」</strong>です
+          (そちらは既にある取得データを移せます)。
         </p>
       </div>
 
@@ -271,8 +285,14 @@
   <p class="caption">
     <code>W3</code>。書き込み先は順に
     <code>timeline.project_dir</code> / <code>general.output_directory</code> /
-    <code>general.work_directory</code>
-    (設定画面の一般タブと<strong>同じキー</strong>。ウィザードだけが書ける隠し設定は作らない / resolve.md D1)。<br>
+    <code>general.work_directory</code> / <code>archive.download.work_dir</code>
+    (設定画面の一般タブ・アーカイブタブと<strong>同じキー</strong>。
+    ウィザードだけが書ける隠し設定は作らない / resolve.md D1)。<br>
+    取得データの置き場は <strong>いまどこかを絶対パスで見せる</strong>
+    (空欄で見せると「C: に 25 GB 置かれる」ことに気づけない / ver17 resolve 追補)。
+    ここでは中身を<strong>移さない</strong>。移すのは設定画面の仕事で、
+    変えたときは旧フォルダを覚えて次回起動で回収を尋ねる。
+    Twitch のログインだけは引き継ぐ。<br>
     空欄のまま進めてもよく、そのときは従来の既定へ倒れる
     (プロジェクトと動画は「入力動画と同じ場所」、一時ファイルは <code>%TEMP%</code>)。<br>
     作れないパス (外したドライブなど) は赤字で案内するが、<strong>進行は止めない</strong>。
