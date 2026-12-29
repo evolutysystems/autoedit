@@ -57,9 +57,19 @@ def _reject_reason(path):
     full = os.path.abspath(path)
     if not os.path.exists(full):
         return "ファイルが見つかりません"
+    return reject_reason_for_length(full)
+
+
+# パスの長さだけを見て、ゴミ箱へ送れない理由を返す (送れるなら空文字)。
+# **まだ無いパス**にも使えるようにしてある: 置き場を変える前に
+# 「移したあとに後始末 (ゴミ箱送り) ができるか」を確かめるため
+# (docs/request/ver17/resolve.md §4.2)。
+def reject_reason_for_length(path):
+    full = os.path.abspath(str(path or ""))
     if len(full) >= _MAX_PATH:
-        return f"パスが長すぎます ({len(full)} 文字 / 上限 {_MAX_PATH - 1})"
-    return None
+        return (f"パスが長すぎます ({len(full)} 文字 / 上限 {_MAX_PATH - 1}): "
+                f"{full}")
+    return ""
 
 
 # まとめてゴミ箱へ送る (シェル API の確認・進捗が複数回出ないよう 1 回で呼ぶ)

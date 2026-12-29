@@ -90,17 +90,42 @@ def looks_like_no_space(text):
     return any(phrase in lowered for phrase in _NO_SPACE_PHRASES)
 
 
+# どの処理で足りなかったら、設定画面のどの欄を直せばよいか
+# (docs/request/ver17/resolve.md §5)。
+#
+# 発端: VOD 取得で足りなくなったときに「設定画面で作業フォルダを別のドライブへ」と
+# 案内していたが、その欄 (general.work_directory) を変えても取得データの置き場
+# (archive.download.work_dir) は変わらず、**案内どおりにしても直らなかった**。
+# 対応表をここ 1 箇所に持ち、文言の分散を避ける。
+_FIELD_HINTS = {
+    "VOD取得": ("アーカイブ", "取得データの置き場"),
+    "区間取得": ("アーカイブ", "取得データの置き場"),
+    "作業フォルダ": ("一般", "作業フォルダ"),
+    "出力先": ("一般", "出力ディレクトリ"),
+}
+
+# label に対応する「直すべき欄」の案内文を返す (未知の label は空文字)。
+def hint_for_label(label):
+    names = _FIELD_HINTS.get(str(label or "").strip())
+    if not names:
+        return ""
+    tab, field = names
+    return tr("設定画面「{tab}」タブの「{field}」", tab=tr(tab), field=tr(field))
+
+
 # 「空き容量が足りません」の共通文言を組み立てる。
 # 画面・ログ・例外で同じ文面を使い、利用者が次に何をすればよいか分かるようにする。
-def shortage_message(path, free, required):
+# hint には hint_for_label の結果 (直すべき欄) を渡す。
+# 分からないときは従来どおり一般タブの「作業フォルダ」を案内する。
+def shortage_message(path, free, required, hint=""):
+    guide = hint or hint_for_label("作業フォルダ")
     return tr(
         "空き容量が足りません。\n"
         "  場所 : {path}\n"
         "  空き : {free}\n"
         "  必要 : {required}\n"
-        "不要なファイルを削除するか、設定画面で作業フォルダを"
-        "別のドライブへ変更してください。",
-        path=path, free=human(free), required=human(required))
+        "不要なファイルを削除するか、{guide}を別のドライブへ変更してください。",
+        path=path, free=human(free), required=human(required), guide=guide)
 
 
 # path のドライブに required_bytes の空きがあることを確かめる。
@@ -120,8 +145,9 @@ def ensure_free(path, required_bytes, label=""):
         return
     _logger.error("空き容量 不足%s: %s (空き %s / 必要 %s)",
                   f" [{label}]" if label else "", path, human(free), human(required))
-    raise DiskSpaceError(shortage_message(path, free, required),
-                         path=str(path), free=free, required=required)
+    raise DiskSpaceError(
+        shortage_message(path, free, required, hint=hint_for_label(label)),
+        path=str(path), free=free, required=required)
 
 
 # 設定値 (GB) をバイトへ直す。不正値・負値は 0 (= 確認しない) とする。

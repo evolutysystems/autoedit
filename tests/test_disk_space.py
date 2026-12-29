@@ -105,6 +105,40 @@ class EnsureFreeTest(unittest.TestCase):
             disk.ensure_free(os.getcwd(), 10 * disk.GIB)
 
 
+class ShortageMessageTest(unittest.TestCase):
+
+    # どの処理で足りなかったかによって、案内する欄が変わること
+    # (docs/request/ver17/resolve.md §5)。
+    # 発端: VOD 取得で足りないのに一般タブの「作業フォルダ」を案内しており、
+    # 案内どおりに直しても直らなかった。
+    def test_hint_depends_on_the_label(self):
+        for label, field in (("VOD取得", "取得データの置き場"),
+                             ("区間取得", "取得データの置き場"),
+                             ("作業フォルダ", "作業フォルダ"),
+                             ("出力先", "出力ディレクトリ")):
+            with self.subTest(label=label):
+                self.assertIn(field, disk.hint_for_label(label))
+        self.assertIn("アーカイブ", disk.hint_for_label("VOD取得"))
+        self.assertIn("一般", disk.hint_for_label("出力先"))
+
+    # 知らない label では案内を作らない (文面は既定へ倒れる)
+    def test_unknown_label_has_no_hint(self):
+        self.assertEqual(disk.hint_for_label("なにか"), "")
+        self.assertEqual(disk.hint_for_label(""), "")
+
+    # 例外の文面にも案内が入ること
+    def test_message_mentions_the_field_to_fix(self):
+        with mock.patch.object(disk, "free_bytes", return_value=1024):
+            with self.assertRaises(DiskSpaceError) as caught:
+                disk.ensure_free(os.getcwd(), 10 * disk.GIB, label="VOD取得")
+        self.assertIn("取得データの置き場", str(caught.exception))
+
+    # label が無いときは従来どおり一般タブの「作業フォルダ」を案内する
+    def test_default_hint(self):
+        message = disk.shortage_message(r"D:\x", 1024, 2048)
+        self.assertIn("作業フォルダ", message)
+
+
 class RequiredFromGbTest(unittest.TestCase):
 
     def test_converts(self):

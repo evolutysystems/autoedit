@@ -103,6 +103,19 @@ class NestedDefaultsTest(unittest.TestCase):
             self.assertIn(key, project, f"{key} が補完されていません")
         self.assertIn("max_items", project["library"])
 
+    # 取得データの置き場の控え (work_dir_previous) が既存 setting.json へ補完される
+    # (ver17 resolve §2.2)。既にある work_dir は触らない。
+    def test_archive_work_dir_previous_is_filled(self):
+        data = copy.deepcopy(sw.DEFAULT_SETTINGS)
+        data["archive"] = copy.deepcopy(data["archive"])
+        data["archive"]["download"] = {"work_dir": r"D:\mywork"}     # 古い形
+        merged = sw._merge_with_defaults(data)
+        self.assertTrue(sw._fill_archive_nested_defaults(merged))
+        download = merged["archive"]["download"]
+        self.assertIn("work_dir_previous", download)
+        self.assertEqual(download["work_dir_previous"], "")
+        self.assertEqual(download["work_dir"], r"D:\mywork")
+
     # コメント用の字幕トラック設定も入れ子として補完される (ver3 resolve11 §7.3)
     def test_subtitle_tracks_defaults_are_filled(self):
         data = copy.deepcopy(sw.DEFAULT_SETTINGS)

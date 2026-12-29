@@ -167,8 +167,11 @@ def _run(argv, progress_cb=None, label="取得中…", env=None, cancel_cb=None)
         # 「取得に失敗しました」ではなく原因そのものを出すため、ここで作り分ける。
         if code == _EXIT_DISK_FULL or disk.looks_like_no_space("\n".join(tail)):
             path = _last_target_dir(argv)
+            # 直すべき欄は取得データの置き場 (ver17 resolve §5)。
+            # ensure_free と同じ案内になるよう label から引く。
             raise DiskSpaceError(
-                disk.shortage_message(path, disk.free_bytes(path), None),
+                disk.shortage_message(path, disk.free_bytes(path), None,
+                                      hint=disk.hint_for_label("VOD取得")),
                 path=path, free=disk.free_bytes(path))
         detail = "\n".join(
             line for line in tail[-5:] if not line.startswith(_TWITCHDL_ERROR_MARK))
