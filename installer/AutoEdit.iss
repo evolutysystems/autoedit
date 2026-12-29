@@ -19,7 +19,7 @@
 
 ; ---- リリース毎に更新するパラメータ -------------------------------
 #define MyAppName        "Stretheus"
-#define MyAppVersion     "1.8.9"
+#define MyAppVersion     "1.9.0"
 #define MyAppPublisher   "Evoluty Systems"
 #define MyAppExeName     "Stretheus.exe"
 
@@ -35,11 +35,11 @@
 ;  - CPU版で 2GiB 未満に収まる場合は単一ファイル: "Stretheus-v1.0.0.zip"
 ;  - 2GiB を超える場合は分割: "Stretheus-v1.0.0.zip.001,Stretheus-v1.0.0.zip.002"
 ;    (各 part は GitHub Releases の 2GiB 上限未満であること)
-#define PayloadParts     "Stretheus-v1.8.9.zip"
+#define PayloadParts     "Stretheus-v1.9.0.zip"
 
 ; 結合後zipの期待 SHA-256 (大文字16進・空文字なら検証スキップ)。
 ;  リリース時に Get-FileHash で取得して設定する (installer/README.md 参照)。
-#define PayloadSHA256    "ADD0EB393DD8A1DDC42B2424ED9E80738E6ED5C004A09826528639F81453E17F"
+#define PayloadSHA256    "A4A17D7997AD88CBCB337D3CD6CE40529EB911FCA3D9B8B01EAE0B9D3497A523"
 ; -------------------------------------------------------------------
 
 [Setup]
@@ -53,6 +53,15 @@ DefaultDirName={localappdata}\Programs\{#MyAppName}
 DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+; 起動中の本体を検知して「終了してください」を出す (error 20261229 §6-R3)。
+;  アプリ側 (src/gui/main_window.py main()) が同名の mutex を作る。セッション内で足りるため
+;  Global\ は付けない (標準権限で作れる名前にする)。
+;  ※ mutex を作るのは本対応以降の版だけなので、これだけに頼らず
+;    展開前の退避と展開後の検証 ([Code] StashRunningExe / PrepareToInstall) も必ず行う。
+AppMutex=StretheusAppMutex
+; インストールログを常に残す (error 20261229 §4-3)。
+;  %TEMP%\Setup Log*.txt に出る。Log() で書いた診断 (展開経路・rc) が後から読める。
+SetupLogging=yes
 ; 64bit 環境ではインストーラ自身を 64bit で動作させる ({sys}\tar.exe を正しく解決するため)
 ArchitecturesAllowed=x64
 ArchitecturesInstallIn64BitMode=x64
@@ -178,7 +187,12 @@ begin
   end;
 end;
 
-{ zip を展開先へ解凍する。標準同梱の tar.exe を優先し、失敗時は PowerShell へフォールバック }
+{ zip を展開先へ解凍する。標準同梱の tar.exe を優先し、失敗時は PowerShell へフォールバック。
+  **この関数の戻り値だけで「全ファイルを置けた」と判断してはならない** (error 20261229 §4)。
+   ・tar.exe は 1 ファイルでも書けないと rc=1 を返すが、残りは展開済みである
+   ・PowerShell Expand-Archive は書けないファイルがあっても **rc=0 を返す**
+     (起動中の exe を掴んでいる場合など。Remove-Item のエラーは終了コードへ出ない)
+  そのため呼び出し側 (PrepareToInstall) が展開結果そのものを検証する。 }
 function ExtractZip(const ZipFile, DestDir: String): Boolean;
 var
   rc: Integer;
@@ -193,12 +207,15 @@ begin
     if Exec(sysTar, '-xf "' + ZipFile + '" -C "' + DestDir + '"', '',
             SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0) then
     begin
+      Log('tar.exe で展開しました: ' + DestDir);
       Result := True;
       Exit;
     end
     else
       Log('tar.exe 展開失敗 (rc=' + IntToStr(rc) + ')。PowerShell へフォールバックします。');
-  end;
+  end
+  else
+    Log('tar.exe が見つかりません。PowerShell で展開します。');
 
   { フォールバック: PowerShell Expand-Archive (Windows 標準・追加依存なし) }
   psExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
@@ -206,7 +223,12 @@ begin
           '-NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' +
           ZipFile + ''' -DestinationPath ''' + DestDir + ''' -Force"',
           '', SW_HIDE, ewWaitUntilTerminated, rc) and (rc = 0) then
-    Result := True
+  begin
+    { rc=0 でも個々のファイルは失敗しうる (関数先頭のコメント参照)。
+      ここでは「起動した」ことだけを True とし、中身は呼び出し側で検証する。 }
+    Log('PowerShell Expand-Archive で展開しました (rc=0)。展開結果は呼び出し側で検証します。');
+    Result := True;
+  end
   else
     Log('PowerShell 展開失敗 (rc=' + IntToStr(rc) + ')。');
 end;
@@ -332,6 +354,81 @@ begin
   Result := BaseDir + '\_internal\src\settings\setting.json';
 end;
 
+{ 本体 exe の退避先 (起動中でも改名はできるため、ここへ逃がしてから展開する) }
+function StashPathFor(const AppDir: String): String;
+begin
+  Result := AppDir + '\{#MyAppExeName}.old';
+end;
+
+{ 展開の前に本体 exe を退避し、展開先の元パスを空ける (error 20261229 §6-R1)。
+  Windows は **実行中の exe を上書き・削除できないが、改名はできる**。
+  これをしないと「アプリを開いたまま更新 → exe だけ旧版のまま」という
+  半端な状態になり、しかも tar/PowerShell の終了コードには出ないため
+  «更新したのに古い» まま完了扱いになる (本件の原因)。
+  戻り値 False は改名すら通らなかった場合 (呼び出し側でインストールを中止する)。
+  StashPath には退避先を返す (展開に失敗したとき書き戻すため)。 }
+function StashRunningExe(const AppDir: String; var StashPath: String): Boolean;
+var
+  exePath: String;
+begin
+  Result := True;
+  StashPath := '';
+  exePath := AppDir + '\{#MyAppExeName}';
+  if not FileExists(exePath) then
+    Exit;                                     { 新規インストールでは何もしない }
+
+  StashPath := StashPathFor(AppDir);
+  { 前回の更新で残った退避物を片づける。旧プロセスが掴んでいると消せないが、
+    その場合は下の改名が失敗する (改名は既存ファイルを上書きしない) ので、
+    «起動中のまま更新しようとした» として中止へ倒れる。 }
+  if FileExists(StashPath) then
+    if not DeleteFile(StashPath) then
+      Log('前回の退避ファイルを削除できませんでした: ' + StashPath);
+
+  if not RenameFile(exePath, StashPath) then
+  begin
+    Log('本体 exe を退避できませんでした: ' + exePath);
+    StashPath := '';
+    Result := False;
+    Exit;
+  end;
+  Log('本体 exe を退避しました: ' + StashPath);
+end;
+
+{ 退避した本体 exe を元へ戻す (展開に失敗したとき、起動できない状態で放置しないため) }
+procedure RestoreStashedExe(const AppDir, StashPath: String);
+begin
+  if StashPath = '' then Exit;
+  if not FileExists(StashPath) then Exit;
+  if FileExists(AppDir + '\{#MyAppExeName}') then Exit;   { 新しい exe が置けていれば戻さない }
+  if RenameFile(StashPath, AppDir + '\{#MyAppExeName}') then
+    Log('展開に失敗したため、退避した本体 exe を戻しました。')
+  else
+    Log('退避した本体 exe を戻せませんでした: ' + StashPath);
+end;
+
+{ 旧名 (AutoEdit) 時代の残骸を片づける (error 20261229 §6-R6)。
+  インストール先は AppId 据え置きのため旧 Programs\AutoEdit のままの端末があり、
+  そこには使われない AutoEdit.exe (約 66MB) と AutoEdit.exe.pyz.tmp (約 65MB) が残っている。
+  展開では消えないのでここで消す。消せなくてもインストールは続行する。 }
+procedure RemoveLegacyLeftovers(const AppDir: String);
+var
+  i: Integer;
+  names: TArrayOfString;
+  target: String;
+begin
+  names := SplitString('AutoEdit.exe,AutoEdit.exe.pyz.tmp', ',');
+  for i := 0 to GetArrayLength(names) - 1 do
+  begin
+    target := AppDir + '\' + names[i];
+    if FileExists(target) then
+      if DeleteFile(target) then
+        Log('旧名の残骸を削除しました: ' + target)
+      else
+        Log('旧名の残骸を削除できませんでした: ' + target);
+  end;
+end;
+
 { 更新インストール(既存 setting.json あり)では出力先選択ページをスキップする。
   既存の output_directory (ユーザー値) を維持するため (request_autoupdate.md §8.1)。 }
 function ShouldSkipPage(PageID: Integer): Boolean;
@@ -348,6 +445,7 @@ var
   parts, partPaths: TArrayOfString;
   i: Integer;
   mergedZip, appDir, settingsPath, backupPath, expectedHash, actualHash, outDir: String;
+  stashPath: String;
   isUpdate: Boolean;
 begin
   Result := '';
@@ -393,13 +491,46 @@ begin
       Log('既存 setting.json の退避に失敗しました。設定が既定に戻る可能性があります。');
 
   { 4) インストール先へ展開 (onedir 構成をそのまま配置 / §4)。
-       payload の既定 setting.json でユーザー設定が上書きされる。 }
+       payload の既定 setting.json でユーザー設定が上書きされる。
+
+       展開の前に本体 exe を退避して元パスを空ける (error 20261229 §6-R1)。
+       アプリが起動中でも新しい exe を置けるようにするためで、これが無いと
+       exe だけ旧版のまま «更新したのに古い» 状態で完了してしまう。 }
   ForceDirectories(appDir);
+  RemoveLegacyLeftovers(appDir);
+  if not StashRunningExe(appDir, stashPath) then
+  begin
+    Result := '更新の準備に失敗しました。Stretheus を終了してから、もう一度実行してください。';
+    Exit;
+  end;
+
   if not ExtractZip(mergedZip, appDir) then
   begin
+    RestoreStashedExe(appDir, stashPath);   { 起動できない状態で放置しない }
     Result := 'インストールファイルの展開に失敗しました。空き容量・権限を確認してください。';
     Exit;
   end;
+
+  { 4-2) 展開結果の検証 (error 20261229 §6-R2)。
+         tar/PowerShell は個々のファイルの失敗を終了コードに反映しないことがあるため
+         (ExtractZip 先頭のコメント参照)、終了コードではなく
+         «本体 exe が実際に置かれたか» で判定する。
+         §6-R1 で元パスを空けてあるので、存在すれば確かに展開されたと言える。 }
+  if not FileExists(appDir + '\{#MyAppExeName}') then
+  begin
+    Log('展開後に本体 exe がありません。展開が失敗しています: ' + appDir);
+    RestoreStashedExe(appDir, stashPath);
+    Result := '本体ファイルを更新できませんでした。' + #13#10 +
+              'Stretheus を終了してから、もう一度実行してください。';
+    Exit;
+  end;
+
+  { 退避した旧 exe を片づける。旧プロセスが起動中だと削除できないが、
+    新しい exe は既に置けているので実害は無い (次回インストール/削除時に消える)。 }
+  if (stashPath <> '') and FileExists(stashPath) then
+    if not DeleteFile(stashPath) then
+      Log('退避した旧 exe を削除できませんでした (起動中の可能性)。次回のインストールで削除します: '
+          + stashPath);
 
   { 5) 設定の確定 }
   if isUpdate then
